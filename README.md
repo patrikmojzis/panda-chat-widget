@@ -122,6 +122,7 @@ Common commands:
 | Command | Purpose |
 | --- | --- |
 | `pnpm check` | Typecheck, test, and build the complete workspace. |
+| `PANDA_WIDGET_TEST_DATABASE_URL=... pnpm test:postgres` | Run real PostgreSQL migration, lease, concurrency, and reply-race tests against a disposable database. |
 | `pnpm build` | Produce clean package-owned artifacts. |
 | `pnpm start` | Run the compiled server. |
 | `pnpm --filter @panda-chat-widget/server db:migrate` | Apply PostgreSQL migrations. |
@@ -146,6 +147,10 @@ There are deliberately no global Gateway base URL, event type, OAuth credential,
 
 ## Production
 
-The repository includes a Node 24 multi-stage image, PostgreSQL migration gate, Caddy TLS proxy, health/readiness checks, durable multi-process delivery leases, and graceful worker shutdown. See [`docs/deployment.md`](docs/deployment.md).
+The repository includes a Node 24 multi-stage image, PostgreSQL migration gate, Caddy TLS proxy, health/readiness checks, durable multi-process delivery leases, and graceful worker shutdown. See [`docs/deployment.md`](docs/deployment.md) and the [`release and image policy`](docs/releases.md).
 
 Panda Agent is an external integration target and is not modified by this repository.
+
+## License
+
+Apache-2.0. See [`LICENSE`](LICENSE).

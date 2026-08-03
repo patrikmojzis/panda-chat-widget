@@ -253,9 +253,10 @@ test('package remains publishable and runtime-dependency free', async () => {
   assert.equal(packageJson.private, undefined);
   assert.equal(packageJson.version, PANDA_REPLY_CLI_VERSION);
   assert.equal(packageJson.engines.node, '>=22.0.0');
+  assert.equal(packageJson.license, 'Apache-2.0');
   assert.deepEqual(packageJson.dependencies, undefined);
   assert.equal(packageJson.bin['panda-widget'], './dist/cli.js');
-  assert.deepEqual(packageJson.files, ['dist', 'README.md']);
+  assert.deepEqual(packageJson.files, ['dist', 'README.md', 'LICENSE', 'NOTICE']);
 });
 
 function validDispatch() {

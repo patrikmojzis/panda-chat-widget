@@ -1,6 +1,7 @@
 {
   "name": "@panda-chat-widget/cli",
   "version": "0.1.0",
+  "license": "Apache-2.0",
   "type": "module",
   "description": "Standalone CLI for submitting correlated agent replies to Panda Chat Widget.",
   "engines": {
@@ -17,10 +18,17 @@
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "LICENSE",
+    "NOTICE"
   ],
   "publishConfig": {
     "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/patrikmojzis/panda-chat-widget.git",
+    "directory": "packages/cli"
   },
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json --pretty false",

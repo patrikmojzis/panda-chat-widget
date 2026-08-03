@@ -66,3 +66,5 @@ Delivery workers use PostgreSQL leases, stable idempotency keys, bounded HTTP ti
 Back up PostgreSQL and the encryption master key before upgrades. Migration downs exist for controlled rollback, but a verified database restore remains the safer production rollback.
 
 Set `TRUST_PROXY=true` only behind the included proxy. Back up and restore-test PostgreSQL and Caddy volumes; `docker compose down -v` destroys production data.
+
+Container publication, immutable tags, and release gates are defined in [`releases.md`](releases.md). No public registry image is claimed until that publication path exists.
