@@ -488,7 +488,7 @@ test('POST /api/widgets/:publicKey/conversations rate-limit hook can reject befo
     database: fake.database,
     publicWriteRateLimit: (input) => {
       rateLimitInputs.push(input);
-      return { allowed: false, reason: 'too_many_requests' };
+      return { allowed: false, reason: 'too_many_requests', retryAfterSeconds: 9 };
     },
   });
 
@@ -501,10 +501,12 @@ test('POST /api/widgets/:publicKey/conversations rate-limit hook can reject befo
     });
 
     assert.equal(response.statusCode, 429);
+    assert.equal(response.headers['retry-after'], '9');
     assert.deepEqual(response.json(), { error: 'rate_limited', reason: 'too_many_requests' });
     assert.deepEqual(rateLimitInputs, [{
       route: 'conversation_create',
       publicKey: DEMO_SEED_DATA.publicWidgetKey,
+      clientAddress: '127.0.0.1',
       visitorSessionId: VISITOR_SESSION_ID_A,
     }]);
     assert.deepEqual(fake.conversationInserts, []);

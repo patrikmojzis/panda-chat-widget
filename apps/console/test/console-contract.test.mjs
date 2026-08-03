@@ -168,7 +168,7 @@ test('console presentation follows the SalesPanda page hierarchy without duplica
   assert.match(appSource, /hidden lg:table-cell/);
   assert.match(widgetSettingsSource, /<Tabs className="min-w-0" defaultValue="copy">/);
   assert.match(widgetSettingsSource, /TabsList variant="line" className="h-auto w-full max-w-full/);
-  assert.match(widgetSettingsSource, /<LocalDeliveryOverview/);
+  assert.match(widgetSettingsSource, /Queued: pandaConnection\.delivery\.queued/);
   assert.doesNotMatch(widgetSettingsSource, />Connection placeholder</);
 });
 

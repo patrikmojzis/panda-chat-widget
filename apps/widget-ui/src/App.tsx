@@ -5,6 +5,7 @@ import {
   createWidgetClientMessageId,
   createWidgetConversation,
   createWidgetVisitorSession,
+  isWidgetAgentReplyPending,
   listWidgetMessages,
   sendWidgetMessage,
   subscribeToWidgetMessages,
@@ -32,6 +33,7 @@ import { getOrCreateWidgetVisitorKey } from './widget-visitor-identity';
 type AppProps = {
   widgetPublicKey: WidgetPublicKeyState;
   bootstrapBaseHref: string;
+  onShellReady?: () => void;
 };
 
 type WidgetChatState =
@@ -57,11 +59,15 @@ function initialBootstrapState(publicKey: string | null): WidgetBootstrapLoadSta
   return publicKey ? { status: 'loading' } : { status: 'missing_key' };
 }
 
-export function App({ widgetPublicKey, bootstrapBaseHref }: AppProps) {
+export function App({ widgetPublicKey, bootstrapBaseHref, onShellReady }: AppProps) {
   const publicKey = publicKeyFromState(widgetPublicKey);
   const [bootstrapState, setBootstrapState] = useState<WidgetBootstrapLoadState>(() =>
     initialBootstrapState(publicKey),
   );
+
+  useLayoutEffect(() => {
+    onShellReady?.();
+  }, [onShellReady]);
 
   useEffect(() => {
     let isCurrent = true;
@@ -574,6 +580,7 @@ function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeS
 
   const isSending = chatState.sendStatus === 'sending';
   const canSend = !isSending && draftMessage.trim().length > 0;
+  const isAgentReplyPending = isWidgetAgentReplyPending(chatState.messageState.messages);
   return (
     <div className="widget-chat" aria-label={`${assistantName} conversation`}>
       <div className="widget-chat__message-region">
@@ -586,7 +593,11 @@ function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeS
           {chatState.messageState.messages.length === 0 ? (
             <WidgetEmptyConversation title={welcomeTitle} subtitle={welcomeSubtitle} />
           ) : (
-            <WidgetMessageList assistantName={assistantName} messages={chatState.messageState.messages} />
+            <WidgetMessageList
+              assistantName={assistantName}
+              messages={chatState.messageState.messages}
+              showTyping={isAgentReplyPending}
+            />
           )}
         </div>
         {showJumpToLatest ? (

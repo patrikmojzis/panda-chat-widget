@@ -10,7 +10,8 @@ type NullableText = ColumnType<string | null, string | null | undefined, string 
 
 export type ConversationStatus = 'open' | 'closed';
 export type MessageSender = 'visitor' | 'agent' | 'system';
-export type PandaDeliveryIntentStatus = 'queued' | 'claimed';
+export type PandaDeliveryIntentStatus = 'queued' | 'claimed' | 'sent' | 'replied' | 'failed';
+export type PandaConnectionTestStatus = 'success' | 'failed';
 
 export type UsersTable = {
   id: Generated<string>;
@@ -51,7 +52,6 @@ export type WidgetsTable = {
   id: Generated<string>;
   site_id: string;
   public_key: string;
-  panda_route_handle: NullableText;
   name: string;
   assistant_display_name: Generated<string>;
   launcher_label: Generated<string>;
@@ -109,11 +109,43 @@ export type PandaDeliveryIntentsTable = {
   visitor_session_id: string;
   visitor_message_id: string;
   client_message_id: string;
-  route_handle_snapshot: string;
   status: Generated<PandaDeliveryIntentStatus>;
   claimed_at: NullableTimestamp;
+  claim_id: NullableText;
+  lease_expires_at: NullableTimestamp;
+  attempt_count: Generated<number>;
+  next_attempt_at: Timestamp;
+  gateway_event_id: NullableText;
+  sent_at: NullableTimestamp;
+  replied_at: NullableTimestamp;
+  failed_at: NullableTimestamp;
+  last_error_code: NullableText;
+  last_http_status: ColumnType<number | null, number | null | undefined, number | null>;
   created_at: Timestamp;
   updated_at: Timestamp;
+};
+
+export type PandaWidgetConnectionsTable = {
+  widget_id: string;
+  gateway_base_url: string;
+  event_type: string;
+  oauth_client_id: string;
+  oauth_client_secret_encrypted: string;
+  reply_token_hash: string;
+  revision: Generated<number>;
+  last_test_status: ColumnType<PandaConnectionTestStatus | null, PandaConnectionTestStatus | null | undefined, PandaConnectionTestStatus | null>;
+  last_tested_at: NullableTimestamp;
+  last_test_error_code: NullableText;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+};
+
+export type PublicWriteRateLimitBucketsTable = {
+  bucket_key: string;
+  route: string;
+  window_started_at: Timestamp;
+  request_count: number;
+  expires_at: Timestamp;
 };
 
 export type DatabaseSchema = {
@@ -127,6 +159,8 @@ export type DatabaseSchema = {
   conversations: ConversationsTable;
   messages: MessagesTable;
   panda_delivery_intents: PandaDeliveryIntentsTable;
+  panda_widget_connections: PandaWidgetConnectionsTable;
+  public_write_rate_limit_buckets: PublicWriteRateLimitBucketsTable;
 };
 
 export type DatabaseClient = Kysely<DatabaseSchema>;

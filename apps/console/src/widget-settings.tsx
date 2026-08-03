@@ -1,29 +1,29 @@
-import { type FormEvent, useEffect, useReducer, useRef, useState } from 'react';
+import { type FormEvent, useEffect, useState } from 'react';
 import {
   ApiError,
   createWidgetDomain,
+  deleteWidget,
   deleteWidgetDomain,
+  disconnectPandaWidgetConnection,
+  getPandaWidgetConnection,
   getWidgetSettings,
   listWidgetDomains,
+  rotatePandaWidgetReplyToken,
+  savePandaWidgetConnection,
+  testPandaWidgetConnection,
+  updateWidgetDomain,
   updateWidgetSettings,
-  type ConsoleWidgetNextLocalReplyCandidate,
+  type PandaWidgetConnection,
+  type ConsoleAllowedDomain,
   type ConsoleWidgetSettings,
   type UpdateWidgetSettingsInput,
 } from './console-api';
-import {
-  createLocalManualReplyState,
-  reduceLocalManualReplyState,
-  type LocalManualReplyScope,
-} from './local-manual-reply-command';
-import {
-  copyLocalManualReplyCommand,
-  loadLocalDiagnostics,
-  localManualReplyStateForScope,
-  mergeLocalDiagnostics,
-  nextLocalReplyCandidateDetails,
-  subscribeLocalManualReplyCopy,
-  type WidgetSettingsState,
-} from './widget-settings-helpers';
+
+type WidgetSettingsState =
+  | { status: 'loading' }
+  | { status: 'ready'; settings: ConsoleWidgetSettings; domains: ConsoleAllowedDomain[] }
+  | { status: 'notFound' }
+  | { status: 'error' };
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -55,6 +55,13 @@ type WidgetSettingsForm = {
   colorMode: 'light' | 'dark' | 'system';
 };
 
+type PandaConnectionDraft = {
+  gatewayBaseUrl: string;
+  eventType: string;
+  clientId: string;
+  clientSecret: string;
+};
+
 type NavigateHandler = (path: string) => void;
 
 export function WidgetSettingsPage({
@@ -69,51 +76,34 @@ export function WidgetSettingsPage({
   const [state, setState] = useState<WidgetSettingsState>({ status: 'loading' });
   const [form, setForm] = useState<WidgetSettingsForm | null>(null);
   const [domainDraft, setDomainDraft] = useState('');
-  const [connectionDraft, setConnectionDraft] = useState('');
+  const [pandaConnection, setPandaConnection] = useState<PandaWidgetConnection | null>(null);
+  const [connectionDraft, setConnectionDraft] = useState<PandaConnectionDraft>(emptyConnectionDraft());
+  const [oneTimeReplyToken, setOneTimeReplyToken] = useState<string | null>(null);
   const [submitState, setSubmitState] = useState<SubmitState>('idle');
   const [connectionSubmitState, setConnectionSubmitState] = useState<SubmitState>('idle');
   const [domainSubmitState, setDomainSubmitState] = useState<SubmitState>('idle');
-  const [diagnosticsRefreshState, setDiagnosticsRefreshState] = useState<SubmitState>('idle');
+  const [widgetManageState, setWidgetManageState] = useState<SubmitState>('idle');
   const [copiedSnippet, setCopiedSnippet] = useState<string | null>(null);
-  const [copiedTargetId, setCopiedTargetId] = useState<string | null>(null);
   const [domainPendingDeleteId, setDomainPendingDeleteId] = useState<string | null>(null);
-  const currentWidgetRef = useRef({ siteId, widgetId });
-  const currentCandidateIdRef = useRef<string | null>(null);
-  const currentCandidateId =
-    state.status === 'ready' ? (state.settings.connection.localDelivery.nextLocalReplyCandidate?.id ?? null) : null;
-  const currentLocalManualReplyScope: LocalManualReplyScope = { siteId, widgetId, candidateId: currentCandidateId };
-  const [localManualReplyState, dispatchLocalManualReply] = useReducer(
-    reduceLocalManualReplyState,
-    currentLocalManualReplyScope,
-    createLocalManualReplyState,
-  );
-  const localManualReply = localManualReplyStateForScope(localManualReplyState, currentLocalManualReplyScope);
-  currentWidgetRef.current = { siteId, widgetId };
-  currentCandidateIdRef.current = currentCandidateId;
-
-  function observeLocalManualReplyCandidate(candidateId: string | null) {
-    dispatchLocalManualReply({ type: 'scopeChanged', scope: { siteId, widgetId, candidateId } });
-  }
-
-  useEffect(() => subscribeLocalManualReplyCopy(dispatchLocalManualReply), []);
-
+  const [widgetDeleteOpen, setWidgetDeleteOpen] = useState(false);
   useEffect(() => {
     let isCurrent = true;
 
     async function loadWidgetSettings() {
       try {
-        const [settings, domains] = await Promise.all([
+        const [settings, domains, connection] = await Promise.all([
           getWidgetSettings(siteId, widgetId),
           listWidgetDomains(siteId, widgetId),
+          getPandaWidgetConnection(siteId, widgetId),
         ]);
 
         if (isCurrent) {
-          observeLocalManualReplyCandidate(settings.connection.localDelivery.nextLocalReplyCandidate?.id ?? null);
           setState({ status: 'ready', settings, domains });
           setForm(formFromSettings(settings));
-          setConnectionDraft(settings.connection.routeHandle ?? '');
+          setPandaConnection(connection);
+          setConnectionDraft(connectionDraftFromConnection(connection));
+          setOneTimeReplyToken(null);
           setCopiedSnippet(null);
-          setCopiedTargetId(null);
           setDomainPendingDeleteId(null);
         }
       } catch (error) {
@@ -127,8 +117,8 @@ export function WidgetSettingsPage({
 
     setState({ status: 'loading' });
     setForm(null);
-    setConnectionDraft('');
-    setDiagnosticsRefreshState('idle');
+    setPandaConnection(null);
+    setConnectionDraft(emptyConnectionDraft());
     void loadWidgetSettings();
 
     return () => {
@@ -137,16 +127,16 @@ export function WidgetSettingsPage({
   }, [siteId, widgetId]);
 
   async function refreshReadyState() {
-    const [settings, domains] = await Promise.all([
+    const [settings, domains, connection] = await Promise.all([
       getWidgetSettings(siteId, widgetId),
       listWidgetDomains(siteId, widgetId),
+      getPandaWidgetConnection(siteId, widgetId),
     ]);
-    observeLocalManualReplyCandidate(settings.connection.localDelivery.nextLocalReplyCandidate?.id ?? null);
     setState({ status: 'ready', settings, domains });
     setForm(formFromSettings(settings));
-    setConnectionDraft(settings.connection.routeHandle ?? '');
+    setPandaConnection(connection);
+    setConnectionDraft(connectionDraftFromConnection(connection));
     setCopiedSnippet(null);
-    setCopiedTargetId(null);
   }
 
   async function handleSettingsSubmit(event: FormEvent<HTMLFormElement>) {
@@ -169,8 +159,6 @@ export function WidgetSettingsPage({
         },
       };
       const settings = await updateWidgetSettings(siteId, widgetId, input);
-      observeLocalManualReplyCandidate(settings.connection.localDelivery.nextLocalReplyCandidate?.id ?? null);
-
       if (state.status === 'ready') {
         setState({ status: 'ready', settings, domains: state.domains });
       }
@@ -189,25 +177,24 @@ export function WidgetSettingsPage({
 
   async function handleConnectionSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const routeHandle = connectionDraft.trim();
-
-    if (!routeHandle) {
+    if (!connectionDraft.gatewayBaseUrl.trim() || !connectionDraft.eventType.trim() || !connectionDraft.clientId.trim()) {
       return;
     }
 
     setConnectionSubmitState('submitting');
 
     try {
-      const settings = await updateWidgetSettings(siteId, widgetId, { connection: { routeHandle } });
-      observeLocalManualReplyCandidate(settings.connection.localDelivery.nextLocalReplyCandidate?.id ?? null);
-
-      if (state.status === 'ready') {
-        setState({ status: 'ready', settings, domains: state.domains });
-      }
-
-      setConnectionDraft(settings.connection.routeHandle ?? '');
+      const connection = await savePandaWidgetConnection(siteId, widgetId, {
+        gatewayBaseUrl: connectionDraft.gatewayBaseUrl,
+        eventType: connectionDraft.eventType,
+        clientId: connectionDraft.clientId,
+        ...(connectionDraft.clientSecret.trim() ? { clientSecret: connectionDraft.clientSecret } : {}),
+      });
+      setPandaConnection(connection);
+      setConnectionDraft(connectionDraftFromConnection(connection));
+      setOneTimeReplyToken(connection.replyToken ?? null);
       setConnectionSubmitState('idle');
-      toast.success('Route handle saved');
+      toast.success('Panda Gateway connection saved');
     } catch (error) {
       if (error instanceof ApiError && error.status === 404) {
         setState({ status: 'notFound' });
@@ -221,16 +208,13 @@ export function WidgetSettingsPage({
     setConnectionSubmitState('submitting');
 
     try {
-      const settings = await updateWidgetSettings(siteId, widgetId, { connection: { routeHandle: null } });
-      observeLocalManualReplyCandidate(settings.connection.localDelivery.nextLocalReplyCandidate?.id ?? null);
-
-      if (state.status === 'ready') {
-        setState({ status: 'ready', settings, domains: state.domains });
-      }
-
-      setConnectionDraft('');
+      await disconnectPandaWidgetConnection(siteId, widgetId);
+      const connection = await getPandaWidgetConnection(siteId, widgetId);
+      setPandaConnection(connection);
+      setConnectionDraft(emptyConnectionDraft());
+      setOneTimeReplyToken(null);
       setConnectionSubmitState('idle');
-      toast.success('Route handle cleared');
+      toast.success('Panda Gateway disconnected');
     } catch (error) {
       if (error instanceof ApiError && error.status === 404) {
         setState({ status: 'notFound' });
@@ -284,21 +268,48 @@ export function WidgetSettingsPage({
     }
   }
 
-  async function handleLocalDiagnosticsRefresh() {
-    setDiagnosticsRefreshState('submitting');
-    const result = await loadLocalDiagnostics(
-      siteId, widgetId, currentCandidateIdRef.current,
-      {
-        getWidgetSettings,
-        isCurrent: () => currentWidgetRef.current.siteId === siteId && currentWidgetRef.current.widgetId === widgetId,
-      },
-    );
-    if (result.status === 'stale') return;
-    if (result.status === 'error') { setDiagnosticsRefreshState('error'); return; }
-    if (result.candidateChanged) setCopiedTargetId(null);
-    observeLocalManualReplyCandidate(result.localDelivery.nextLocalReplyCandidate?.id ?? null);
-    setState((currentState) => mergeLocalDiagnostics(currentState, result.localDelivery));
-    setDiagnosticsRefreshState('idle');
+  async function handleToggleDomain(domainId: string, enabled: boolean) {
+    setDomainSubmitState('submitting');
+
+    try {
+      await updateWidgetDomain(siteId, widgetId, domainId, enabled);
+      await refreshReadyState();
+      setDomainSubmitState('idle');
+      toast.success(enabled ? 'Allowed domain enabled' : 'Allowed domain disabled');
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) setState({ status: 'notFound' });
+      else setDomainSubmitState('error');
+    }
+  }
+
+  async function handleToggleWidget() {
+    if (state.status !== 'ready') return;
+    setWidgetManageState('submitting');
+
+    try {
+      const settings = await updateWidgetSettings(siteId, widgetId, {
+        enabled: !state.settings.widget.enabled,
+      });
+      setState({ ...state, settings });
+      setWidgetManageState('idle');
+      toast.success(settings.widget.enabled ? 'Widget enabled' : 'Widget disabled');
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) setState({ status: 'notFound' });
+      else setWidgetManageState('error');
+    }
+  }
+
+  async function handleDeleteWidget() {
+    setWidgetManageState('submitting');
+
+    try {
+      await deleteWidget(siteId, widgetId);
+      onNavigate(`/console/sites/${siteId}`);
+    } catch (error) {
+      setWidgetDeleteOpen(false);
+      if (error instanceof ApiError && error.status === 404) setState({ status: 'notFound' });
+      else setWidgetManageState('error');
+    }
   }
 
   async function copyText(value: string, onCopied: () => void, successMessage: string) {
@@ -316,15 +327,30 @@ export function WidgetSettingsPage({
     void copyText(snippet, () => setCopiedSnippet(snippet), 'Install snippet copied');
   }
 
-  function handleCopyNextLocalReplyTarget(intentId: string) {
-    void copyText(intentId, () => setCopiedTargetId(intentId), 'Target ID copied');
+  async function handleConnectionTest() {
+    setConnectionSubmitState('submitting');
+    try {
+      await testPandaWidgetConnection(siteId, widgetId);
+      const connection = await getPandaWidgetConnection(siteId, widgetId);
+      setPandaConnection(connection);
+      setConnectionSubmitState('idle');
+      toast.success('Gateway OAuth connection works');
+    } catch {
+      setPandaConnection(await getPandaWidgetConnection(siteId, widgetId).catch(() => pandaConnection));
+      setConnectionSubmitState('error');
+    }
   }
 
-  function handleCopyLocalManualReplyCommand(command: string) {
-    void copyLocalManualReplyCommand(command, () => navigator.clipboard).then((copied) => {
-      if (copied) toast.success('Reply command copied');
-      else toast.error('Copy failed. Select the command and copy it manually.');
-    });
+  async function handleReplyTokenRotate() {
+    setConnectionSubmitState('submitting');
+    try {
+      const result = await rotatePandaWidgetReplyToken(siteId, widgetId);
+      setOneTimeReplyToken(result.replyToken);
+      setConnectionSubmitState('idle');
+      toast.success('Reply token rotated');
+    } catch {
+      setConnectionSubmitState('error');
+    }
   }
 
   if (state.status === 'loading') {
@@ -350,7 +376,7 @@ export function WidgetSettingsPage({
     );
   }
 
-  if (state.status === 'error' || !form) {
+  if (state.status === 'error' || !form || !pandaConnection) {
     return (
       <Alert variant="destructive" aria-live="assertive" className="max-w-[940px]">
         <AlertCircle className="size-4" />
@@ -369,8 +395,6 @@ export function WidgetSettingsPage({
     form.welcomeTitle.trim() &&
     form.welcomeSubtitle.trim(),
   );
-  const nextLocalReplyCandidate = state.settings.connection.localDelivery.nextLocalReplyCandidate;
-  const localManualReplyCommand = localManualReply.command;
 
   return (
     <section className="grid min-w-0 w-full gap-6" aria-labelledby="widget-settings-title">
@@ -389,6 +413,41 @@ export function WidgetSettingsPage({
         </div>
         <code className="min-w-0 max-w-full rounded-md bg-background px-2.5 py-1.5 text-xs font-mono break-all ring-1 ring-border">{state.settings.widget.publicKey}</code>
       </div>
+
+      <Card className="shadow-none" aria-label="Widget lifecycle">
+        <CardHeader className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="font-semibold leading-none tracking-tight">Widget lifecycle</h3>
+            <Badge variant={state.settings.widget.enabled ? 'secondary' : 'outline'}>
+              {state.settings.widget.enabled ? 'Enabled' : 'Disabled'}
+            </Badge>
+          </div>
+          <CardDescription>Pause public bootstrap without losing settings, or permanently delete this widget and its data.</CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-3">
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" type="button" onClick={() => void handleToggleWidget()} disabled={widgetManageState === 'submitting'}>
+              {state.settings.widget.enabled ? 'Disable widget' : 'Enable widget'}
+            </Button>
+            <Dialog open={widgetDeleteOpen} onOpenChange={setWidgetDeleteOpen}>
+              <DialogTrigger asChild><Button variant="destructive" type="button" disabled={widgetManageState === 'submitting'}>Delete widget</Button></DialogTrigger>
+              <DialogContent>
+                <DialogHeader>
+                  <DialogTitle>Delete {state.settings.widget.name}?</DialogTitle>
+                  <DialogDescription>This permanently deletes its domains, conversations, messages, and delivery records. This cannot be undone.</DialogDescription>
+                </DialogHeader>
+                <DialogFooter>
+                  <DialogClose asChild><Button variant="outline" type="button" disabled={widgetManageState === 'submitting'}>Cancel</Button></DialogClose>
+                  <Button variant="destructive" type="button" onClick={() => void handleDeleteWidget()} disabled={widgetManageState === 'submitting'}>
+                    {widgetManageState === 'submitting' ? <><Spinner /> Deleting…</> : 'Delete widget permanently'}
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+          </div>
+          <FormStatus id="widget-manage-error" state={widgetManageState} error="Widget could not be updated. Try again." />
+        </CardContent>
+      </Card>
 
       <Tabs className="min-w-0" defaultValue="copy">
         <TabsList variant="line" className="h-auto w-full max-w-full justify-start overflow-x-auto border-b" aria-label="Widget settings sections">
@@ -451,74 +510,86 @@ export function WidgetSettingsPage({
         </TabsContent>
 
         <TabsContent className="pt-4" value="connection">
-          <Card className="shadow-none" aria-labelledby="panda-connection-title" aria-busy={diagnosticsRefreshState === 'submitting'}>
+          <Card className="shadow-none" aria-labelledby="panda-connection-title" aria-busy={connectionSubmitState === 'submitting'}>
             <CardHeader className="space-y-2">
               <h3 id="panda-connection-title" className="font-semibold leading-none tracking-tight">Panda connection</h3>
-              <CardDescription>Inspect the local delivery queue and configure the placeholder route used by the current development flow.</CardDescription>
+              <CardDescription>Connect this widget to the Panda Gateway owned by this widget’s organization.</CardDescription>
             </CardHeader>
             <CardContent className="grid gap-4">
               <div className="flex flex-wrap items-center gap-2">
-                <Badge variant="secondary">{formatConnectionStatus(state.settings.connection.status)}</Badge>
-                <small className="text-xs text-muted-foreground">{state.settings.connection.routeHandle ? 'A placeholder route handle is saved.' : 'No route handle is saved yet.'}</small>
+                <Badge variant="secondary">{pandaConnection.status === 'configured' ? 'Configured' : 'Not configured'}</Badge>
+                {pandaConnection.lastTestStatus ? (
+                  <Badge variant={pandaConnection.lastTestStatus === 'success' ? 'secondary' : 'destructive'}>
+                    Last test: {pandaConnection.lastTestStatus}
+                  </Badge>
+                ) : null}
               </div>
-              <LocalDeliveryOverview localDelivery={state.settings.connection.localDelivery} />
-              <div className="flex flex-wrap gap-2">
-                <Button variant="outline" type="button" onClick={() => void handleLocalDiagnosticsRefresh()} disabled={diagnosticsRefreshState === 'submitting'}>
-                  {diagnosticsRefreshState === 'submitting' ? <><Spinner /> Refreshing local diagnostics…</> : 'Refresh local diagnostics'}
-                </Button>
-              </div>
-              <FormStatus id="widget-diagnostics-error" state={diagnosticsRefreshState} error="Local diagnostics could not be refreshed. Unsaved widget copy and route handle drafts were kept; try again." />
-              {nextLocalReplyCandidate ? (
-                <div className="grid min-w-0 gap-4 rounded-xl border bg-muted/20 p-4" aria-label="Next local manual reply target">
-                  <div className="flex flex-wrap items-center justify-between gap-4 min-w-0">
-                    <span className="grid gap-1 min-w-0">
-                      <strong className="text-sm">Next manual reply target</strong>
-                      <code className="min-w-0 max-w-full rounded-md bg-muted px-2 py-1 text-xs font-mono break-all">{nextLocalReplyCandidate.id}</code>
-                      <small className="text-xs text-muted-foreground">Local-only targetIntentId for local-panda:reply-manual.</small>
-                    </span>
-                    <Button variant="outline" type="button" onClick={() => handleCopyNextLocalReplyTarget(nextLocalReplyCandidate.id)}>
-                      {copiedTargetId === nextLocalReplyCandidate.id ? 'Copied' : 'Copy target ID'}
-                    </Button>
+              <dl className="grid gap-3 sm:grid-cols-5" aria-label="Gateway delivery summary">
+                {Object.entries({
+                  Queued: pandaConnection.delivery.queued,
+                  'In flight': pandaConnection.delivery.claimed,
+                  Sent: pandaConnection.delivery.sent,
+                  Replied: pandaConnection.delivery.replied,
+                  Failed: pandaConnection.delivery.failed,
+                }).map(([label, value]) => (
+                  <div className="rounded-xl border bg-background p-3" key={label}>
+                    <dt className="text-xs text-muted-foreground">{label}</dt>
+                    <dd className="text-xl font-semibold tabular-nums">{value}</dd>
                   </div>
-                  <NextLocalReplyCandidateDetails candidate={nextLocalReplyCandidate} />
-                  <Separator />
-                  <div className="grid gap-2 min-w-0">
-                    <strong className="text-sm">Targeted local manual reply command</strong>
-                    <div className="grid gap-2">
-                      <Label htmlFor="local-manual-reply-text">Local manual reply text</Label>
-                      <Textarea id="local-manual-reply-text" aria-describedby="local-manual-reply-guidance" value={localManualReply.draft} onChange={(event) => dispatchLocalManualReply({ type: 'draftChanged', draft: event.currentTarget.value })} />
-                    </div>
-                    {localManualReplyCommand ? (
-                      <pre className="min-w-0 overflow-x-auto rounded-md bg-muted px-3 py-2 text-xs font-mono" aria-label="Targeted local manual reply command"><code>{localManualReplyCommand}</code></pre>
-                    ) : null}
-                    <p id="local-manual-reply-guidance" className={localManualReplyCommand && localManualReply.copyErrorCommand === localManualReplyCommand ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'} role="status" aria-live="polite">
-                      {!localManualReplyCommand ? 'Enter reply text to generate a command.' : localManualReply.copyErrorCommand === localManualReplyCommand ? 'Copy failed; select the command manually.' : 'Copy this command and run it manually in a local terminal.'}
-                    </p>
-                    <div className="flex flex-wrap gap-2">
-                      <Button variant="outline" type="button" disabled={!localManualReplyCommand} onClick={() => localManualReplyCommand && void handleCopyLocalManualReplyCommand(localManualReplyCommand)}>
-                        {localManualReply.copiedCommand === localManualReplyCommand && localManualReplyCommand ? 'Copied' : 'Copy reply command'}
-                      </Button>
-                    </div>
-                  </div>
+                ))}
+              </dl>
+              {pandaConnection.delivery.latestFailure ? (
+                <p className="text-xs text-muted-foreground">
+                  Latest failure: {pandaConnection.delivery.latestFailure.errorCode ?? 'unknown'}
+                  {pandaConnection.delivery.latestFailure.httpStatus ? ` · HTTP ${pandaConnection.delivery.latestFailure.httpStatus}` : ''}
+                </p>
+              ) : null}
+              {!pandaConnection.platformConfigured ? (
+                <Alert variant="destructive">
+                  <AlertCircle className="size-4" />
+                  <AlertTitle>Gateway integration unavailable</AlertTitle>
+                  <AlertDescription>The platform encryption key and public application origin must be configured first.</AlertDescription>
+                </Alert>
+              ) : null}
+              <form className="grid gap-4" onSubmit={handleConnectionSubmit}>
+                <FieldGroup className="gap-4 sm:grid sm:grid-cols-2">
+                  <Field className="sm:col-span-2">
+                    <FieldLabel htmlFor="panda-gateway-url">Gateway base URL</FieldLabel>
+                    <Input id="panda-gateway-url" type="url" placeholder="https://panda.example.com/gateway" value={connectionDraft.gatewayBaseUrl} onChange={(event) => setConnectionDraft({ ...connectionDraft, gatewayBaseUrl: event.currentTarget.value })} disabled={connectionSubmitState === 'submitting'} />
+                    <FieldDescription>Public HTTPS only. A Gateway path prefix is preserved.</FieldDescription>
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="panda-event-type">Gateway event type</FieldLabel>
+                    <Input id="panda-event-type" placeholder="chat.widget.message" value={connectionDraft.eventType} onChange={(event) => setConnectionDraft({ ...connectionDraft, eventType: event.currentTarget.value })} disabled={connectionSubmitState === 'submitting'} />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="panda-client-id">OAuth client ID</FieldLabel>
+                    <Input id="panda-client-id" autoComplete="off" value={connectionDraft.clientId} onChange={(event) => setConnectionDraft({ ...connectionDraft, clientId: event.currentTarget.value })} disabled={connectionSubmitState === 'submitting'} />
+                  </Field>
+                  <Field className="sm:col-span-2">
+                    <FieldLabel htmlFor="panda-client-secret">OAuth client secret</FieldLabel>
+                    <Input id="panda-client-secret" type="password" autoComplete="new-password" placeholder={pandaConnection.secretConfigured ? 'Leave blank to keep the current secret' : 'Required'} value={connectionDraft.clientSecret} onChange={(event) => setConnectionDraft({ ...connectionDraft, clientSecret: event.currentTarget.value })} disabled={connectionSubmitState === 'submitting'} />
+                  </Field>
+                </FieldGroup>
+                <div className="flex flex-wrap gap-2">
+                  <Button type="submit" disabled={connectionSubmitState === 'submitting' || !pandaConnection.platformConfigured}>Save connection</Button>
+                  <Button variant="outline" type="button" onClick={() => void handleConnectionTest()} disabled={connectionSubmitState === 'submitting' || pandaConnection.status !== 'configured'}>Test OAuth</Button>
+                  <Button variant="outline" type="button" onClick={() => void handleReplyTokenRotate()} disabled={connectionSubmitState === 'submitting' || pandaConnection.status !== 'configured'}>Rotate reply token</Button>
+                  <Button variant="destructive" type="button" onClick={() => void handleConnectionClear()} disabled={connectionSubmitState === 'submitting' || pandaConnection.status !== 'configured'}>Disconnect</Button>
                 </div>
-              ) : (
-                <Empty aria-label="No next local manual reply target">
-                  <EmptyTitle>No next manual reply target ID</EmptyTitle>
-                  <EmptyDescription>Send a visitor message or leave a claimed local intent unapplied to show the next local-only target.</EmptyDescription>
-                </Empty>
-              )}
-              <Separator />
-              <form className="flex flex-wrap items-end gap-2" onSubmit={handleConnectionSubmit} aria-busy={connectionSubmitState === 'submitting'}>
-                <div className="grid gap-2 min-w-0 flex-1 basis-56">
-                  <Label htmlFor="widget-connection-route-handle">Route handle</Label>
-                  <Input id="widget-connection-route-handle" placeholder="panda:workspace/route" value={connectionDraft} onChange={(event) => setConnectionDraft(event.currentTarget.value)} disabled={connectionSubmitState === 'submitting'} />
-                </div>
-                <Button type="submit" disabled={connectionSubmitState === 'submitting' || !connectionDraft.trim()}>Save placeholder</Button>
               </form>
-              <div className="flex flex-wrap gap-2">
-                <Button variant="outline" type="button" onClick={() => void handleConnectionClear()} disabled={connectionSubmitState === 'submitting' || (!state.settings.connection.routeHandle && !connectionDraft.trim())}>Clear connection</Button>
-              </div>
-              <FormStatus id="widget-connection-error" state={connectionSubmitState} error="Panda connection placeholder could not be saved. Check the route handle and try again." />
+              <FormStatus id="widget-connection-error" state={connectionSubmitState} error="Panda connection operation failed. Check the credentials and Gateway URL." />
+              {pandaConnection.lastTestedAt ? <p className="text-xs text-muted-foreground">Last tested {formatDate(pandaConnection.lastTestedAt)}{pandaConnection.lastTestErrorCode ? ` · ${pandaConnection.lastTestErrorCode}` : ''}</p> : null}
+              {oneTimeReplyToken && pandaConnection.replyApiUrl ? (
+                <div className="grid gap-3 rounded-xl border bg-muted/20 p-4">
+                  <strong className="text-sm">Save this reply token now—it will not be shown again.</strong>
+                  <Textarea readOnly className="font-mono text-xs" value={oneTimeReplyToken} aria-label="One-time Panda reply token" />
+                  <Textarea readOnly className="min-h-32 font-mono text-xs" value={replyCliSnippet(pandaConnection.replyApiUrl, oneTimeReplyToken)} aria-label="Panda reply CLI setup" />
+                  <Button variant="outline" type="button" onClick={() => void copyText(replyCliSnippet(pandaConnection.replyApiUrl!, oneTimeReplyToken), () => undefined, 'CLI setup copied')}>Copy CLI setup</Button>
+                  <Textarea readOnly className="min-h-48 font-mono text-xs" value={replyCurlSnippet(pandaConnection.replyApiUrl, oneTimeReplyToken)} aria-label="Panda reply curl example" />
+                  <Button variant="outline" type="button" onClick={() => void copyText(replyCurlSnippet(pandaConnection.replyApiUrl!, oneTimeReplyToken), () => undefined, 'curl example copied')}>Copy curl example</Button>
+                </div>
+              ) : null}
             </CardContent>
           </Card>
         </TabsContent>
@@ -541,26 +612,32 @@ export function WidgetSettingsPage({
                   {state.domains.map((domain, i) => (
                     <div className={`flex items-center justify-between gap-4 p-4 min-w-0 ${i < state.domains.length - 1 ? 'border-b' : ''}`} key={domain.id}>
                       <span className="min-w-0">
-                        <strong className="block break-words">{domain.domain}</strong>
+                        <span className="flex flex-wrap items-center gap-2">
+                          <strong className="block break-words">{domain.domain}</strong>
+                          <Badge variant={domain.enabled ? 'secondary' : 'outline'}>{domain.enabled ? 'Enabled' : 'Disabled'}</Badge>
+                        </span>
                         <small className="text-muted-foreground text-xs">Created {formatDate(domain.createdAt)}</small>
                       </span>
-                      <Dialog open={domainPendingDeleteId === domain.id} onOpenChange={(open) => setDomainPendingDeleteId(open ? domain.id : null)}>
-                        <DialogTrigger asChild>
-                          <Button variant="outline" type="button" disabled={domainSubmitState === 'submitting'}>Delete</Button>
-                        </DialogTrigger>
-                        <DialogContent>
-                          <DialogHeader>
-                            <DialogTitle>Delete allowed domain?</DialogTitle>
-                            <DialogDescription>Remove {domain.domain} from this widget’s allowed domains. The widget will no longer bootstrap on this hostname.</DialogDescription>
-                          </DialogHeader>
-                          <DialogFooter>
-                            <DialogClose asChild><Button variant="outline" type="button" disabled={domainSubmitState === 'submitting'}>Cancel</Button></DialogClose>
-                            <Button variant="destructive" type="button" onClick={() => void handleDeleteDomain(domain.id)} disabled={domainSubmitState === 'submitting'}>
-                              {domainSubmitState === 'submitting' ? <><Spinner /> Delete domain</> : 'Delete domain'}
-                            </Button>
-                          </DialogFooter>
-                        </DialogContent>
-                      </Dialog>
+                      <div className="flex flex-wrap justify-end gap-2">
+                        <Button variant="outline" type="button" onClick={() => void handleToggleDomain(domain.id, !domain.enabled)} disabled={domainSubmitState === 'submitting'}>{domain.enabled ? 'Disable' : 'Enable'}</Button>
+                        <Dialog open={domainPendingDeleteId === domain.id} onOpenChange={(open) => setDomainPendingDeleteId(open ? domain.id : null)}>
+                          <DialogTrigger asChild>
+                            <Button variant="outline" type="button" disabled={domainSubmitState === 'submitting'}>Delete</Button>
+                          </DialogTrigger>
+                          <DialogContent>
+                            <DialogHeader>
+                              <DialogTitle>Delete allowed domain?</DialogTitle>
+                              <DialogDescription>Remove {domain.domain} from this widget’s allowed domains. The widget will no longer bootstrap on this hostname.</DialogDescription>
+                            </DialogHeader>
+                            <DialogFooter>
+                              <DialogClose asChild><Button variant="outline" type="button" disabled={domainSubmitState === 'submitting'}>Cancel</Button></DialogClose>
+                              <Button variant="destructive" type="button" onClick={() => void handleDeleteDomain(domain.id)} disabled={domainSubmitState === 'submitting'}>
+                                {domainSubmitState === 'submitting' ? <><Spinner /> Delete domain</> : 'Delete domain'}
+                              </Button>
+                            </DialogFooter>
+                          </DialogContent>
+                        </Dialog>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -607,40 +684,6 @@ export function WidgetSettingsPage({
   );
 }
 
-function NextLocalReplyCandidateDetails({ candidate }: { candidate: ConsoleWidgetNextLocalReplyCandidate }) {
-  const details = nextLocalReplyCandidateDetails(candidate);
-  return (
-    <dl className="grid gap-2 sm:grid-cols-2" aria-label="Next local reply candidate details">
-      {details.map(({ label, value }) => (
-        <div className="grid gap-1 min-w-0" key={label}>
-          <dt className="text-xs font-medium text-muted-foreground">{label}</dt>
-          <dd className="min-w-0"><code className="min-w-0 max-w-full rounded-md bg-muted px-2 py-1 text-xs font-mono break-all">{value}</code></dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
-
-function LocalDeliveryOverview({ localDelivery }: { localDelivery: ConsoleWidgetSettings['connection']['localDelivery'] }) {
-  const metrics = [
-    { label: 'Queued', value: localDelivery.queuedIntentCount, date: localDelivery.lastQueuedAt },
-    { label: 'Claimed locally', value: localDelivery.claimedIntentCount, date: localDelivery.lastClaimedAt },
-    { label: 'Replies applied', value: localDelivery.appliedLocalReplyCount, date: localDelivery.lastAppliedLocalReplyAt },
-  ];
-
-  return (
-    <dl className="grid gap-3 sm:grid-cols-3" aria-label="Local delivery summary">
-      {metrics.map((metric) => (
-        <div className="rounded-xl border bg-background p-4" key={metric.label}>
-          <dt className="text-xs font-medium text-muted-foreground">{metric.label}</dt>
-          <dd className="mt-1 text-2xl font-semibold tracking-tight tabular-nums">{metric.value}</dd>
-          <span className="mt-1 block text-xs text-muted-foreground">{metric.date ? formatDate(metric.date) : 'No activity yet'}</span>
-        </div>
-      ))}
-    </dl>
-  );
-}
-
 function FormStatus({ error, id, state }: { error: string; id: string; state: SubmitState }) {
   if (state === 'submitting') {
     return <p className="min-h-5 text-sm text-muted-foreground" role="status">Working…</p>;
@@ -659,12 +702,42 @@ function FormStatus({ error, id, state }: { error: string; id: string; state: Su
   return <p className="min-h-5" aria-hidden="true">&nbsp;</p>;
 }
 
-function formatConnectionStatus(status: ConsoleWidgetSettings['connection']['status']): string {
-  return status === 'configured_placeholder' ? 'Configured placeholder' : 'Not configured';
-}
-
 function formFromSettings(settings: ConsoleWidgetSettings): WidgetSettingsForm {
   return { name: settings.widget.name, assistantDisplayName: settings.config.assistant.displayName, launcherLabel: settings.config.launcher.label, welcomeTitle: settings.config.welcome.title, welcomeSubtitle: settings.config.welcome.subtitle, colorMode: settings.config.theme.colorMode };
+}
+
+function emptyConnectionDraft(): PandaConnectionDraft {
+  return { gatewayBaseUrl: '', eventType: '', clientId: '', clientSecret: '' };
+}
+
+function connectionDraftFromConnection(connection: PandaWidgetConnection): PandaConnectionDraft {
+  return {
+    gatewayBaseUrl: connection.gatewayBaseUrl ?? '',
+    eventType: connection.eventType ?? '',
+    clientId: connection.clientId ?? '',
+    clientSecret: '',
+  };
+}
+
+function replyCliSnippet(replyApiUrl: string, replyToken: string): string {
+  return `export PANDA_REPLY_API_URL='${replyApiUrl}'\nexport PANDA_REPLY_API_TOKEN='${replyToken}'\npanda-widget reply --dispatch dispatch.json --text \"Your reply\"`;
+}
+
+function replyCurlSnippet(replyApiUrl: string, replyToken: string): string {
+  const payload = JSON.stringify({
+    version: 1,
+    kind: 'panda-chat-widget.reply',
+    correlationIds: {
+      intentId: '<intentId>',
+      widgetId: '<widgetId>',
+      conversationId: '<conversationId>',
+      visitorSessionId: '<visitorSessionId>',
+      visitorMessageId: '<visitorMessageId>',
+      clientMessageId: '<clientMessageId>',
+    },
+    reply: { text: 'Your reply' },
+  });
+  return `curl --fail-with-body --retry 3 '${replyApiUrl}' \\\n+  -H 'Authorization: Bearer ${replyToken}' \\\n+  -H 'Content-Type: application/json' \\\n+  --data '${payload}'`;
 }
 
 function formatDate(value: string): string {

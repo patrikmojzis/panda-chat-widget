@@ -11,9 +11,10 @@
   },
   "description": "Owns the future iframe React widget UI.",
   "dependencies": {
+    "@panda-chat-widget/shared": "workspace:*",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
-    "@panda-chat-widget/shared": "workspace:*"
+    "react-markdown": "^10.1.0"
   },
   "devDependencies": {
     "@types/react": "^19.2.17",

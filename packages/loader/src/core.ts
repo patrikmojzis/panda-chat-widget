@@ -1,4 +1,4 @@
-import type { WidgetDriver, WidgetDriverFactory } from './driver.js';
+import type { WidgetDriver, WidgetDriverCallbacks, WidgetDriverFactory } from './driver.js';
 import type { NormalizedOptions } from './normalize.js';
 import type { PandaChatWidget, PandaChatWidgetOptions, PandaChatWidgetSafeError, PandaChatWidgetState } from './types.js';
 import { createSafeError, PandaChatWidgetError } from './errors.js';
@@ -6,6 +6,7 @@ import { acquireLease, releaseLease } from './lease.js';
 import { normalizeOptions, optionsEqual } from './normalize.js';
 
 type GenerationOutcome = 'pending' | 'ready' | 'ended';
+type DriverErrorCode = Parameters<WidgetDriverCallbacks['onError']>[0];
 
 type Subscription = {
   readonly listener: (state: PandaChatWidgetState) => void;
@@ -92,14 +93,15 @@ export function createWidgetController(driverFactory: WidgetDriverFactory, getDo
     releaseLease(record.doc, widget, record.id);
   }
 
-  function terminalError(record: Generation): void {
+  function terminalError(record: Generation, code: DriverErrorCode = 'IFRAME_LOAD_FAILED'): void {
     if (current !== record || record.outcome !== 'pending') return;
 
     record.outcome = 'ended';
     current = null;
     teardown(record);
 
-    const safeError = createSafeError('init', 'IFRAME_LOAD_FAILED', true);
+    const scope = code === 'IFRAME_LOAD_FAILED' ? 'init' : 'protocol';
+    const safeError = createSafeError(scope, code, true);
     const snapshot = createState('error', 'closed', safeError);
     commit(snapshot);
     record.reject(new PandaChatWidgetError(safeError));
@@ -198,8 +200,8 @@ export function createWidgetController(driverFactory: WidgetDriverFactory, getDo
           onReady(): void {
             terminalReady(record);
           },
-          onError(): void {
-            terminalError(record);
+          onError(code): void {
+            terminalError(record, code);
           },
           onVisibilityIntent(open: boolean): void {
             if (current !== record || record.outcome === 'ended') return;

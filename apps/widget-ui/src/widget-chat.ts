@@ -313,6 +313,10 @@ export function applyWidgetChatMessage(
   };
 }
 
+export function isWidgetAgentReplyPending(messages: WidgetConversationMessage[]): boolean {
+  return messages.at(-1)?.sender === 'visitor';
+}
+
 export function createWidgetClientMessageId(randomBytes = defaultRandomBytes): string {
   const bytes = randomBytes();
 

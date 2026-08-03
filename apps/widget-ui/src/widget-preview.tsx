@@ -1,7 +1,12 @@
 import { type FormEvent, type KeyboardEvent, StrictMode, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { WidgetConversationMessage } from './widget-chat';
-import { WidgetComposer, WidgetEmptyConversation, WidgetHeader, WidgetMessageList } from './widget-chat-view';
+import {
+  WidgetComposer,
+  WidgetEmptyConversation,
+  WidgetHeader,
+  WidgetMessageList,
+} from './widget-chat-view';
 import { resolveWidgetComposerKeyAction } from './widget-composer';
 import './styles.css';
 
@@ -21,7 +26,7 @@ const previewMessages: WidgetConversationMessage[] = [
     seq: 2,
     sender: 'agent',
     clientMessageId: null,
-    body: 'Of course. Tell me how many people will use it and which procedures you handle most often.',
+    body: 'Of course. Here are the **three things** I need:\n\n1. Number of users\n2. Common procedures\n3. Your preferred workflow\n\nYou can also [review the product guide](https://example.com).',
     createdAt: '2026-07-23T12:00:01.000Z',
   },
 ];
@@ -29,6 +34,7 @@ const previewMessages: WidgetConversationMessage[] = [
 function WidgetPreview() {
   const previewParams = new URLSearchParams(window.location.search);
   const startsEmpty = previewParams.has('empty');
+  const showsTyping = previewParams.has('typing');
   const colorMode = previewParams.has('dark') ? 'dark' : 'light';
   const [messages, setMessages] = useState<WidgetConversationMessage[]>(startsEmpty ? [] : previewMessages);
   const [draft, setDraft] = useState('');
@@ -79,7 +85,11 @@ function WidgetPreview() {
                   subtitle="Ask me anything or describe what you need help with."
                 />
               ) : (
-                <WidgetMessageList assistantName="Panda Assistant" messages={messages} />
+                <WidgetMessageList
+                  assistantName="Panda Assistant"
+                  messages={messages}
+                  showTyping={showsTyping}
+                />
               )}
             </div>
           </div>

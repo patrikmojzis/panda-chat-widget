@@ -5,6 +5,7 @@ import { registerBuiltStaticRoutes, type BuiltStaticRouteOptions } from './built
 import { registerConsoleStaticRoutes } from './console-static.ts';
 import { registerConsoleSiteRoutes } from './console-sites.ts';
 import { registerConsoleWidgetSettingsRoutes } from './console-widget-settings.ts';
+import { registerPandaConnectionRoutes, type PandaConnectionRouteOptions } from './panda-connection-routes.ts';
 import { registerConversationRoutes } from './conversation.ts';
 import type { DatabaseClient } from './db.ts';
 import {
@@ -13,6 +14,7 @@ import {
 } from './message-events.ts';
 import { registerDashboardRoutes } from './dashboard.ts';
 import { registerHealthRoutes } from './health.ts';
+import { registerPandaReplyRoutes, type PandaReplyRouteOptions } from './panda-reply-routes.ts';
 import {
   allowAllPublicWriteRateLimit,
   type PublicWriteRateLimitHook,
@@ -28,6 +30,8 @@ export type BuildAppOptions = FastifyServerOptions & {
   console?: { distPath?: string };
   database?: DatabaseClient;
   messageEvents?: ConversationMessageEventEmitter;
+  pandaGateway?: Omit<PandaConnectionRouteOptions, 'database'> & { deliveryPoke?: () => void };
+  pandaReplyIngress?: Omit<PandaReplyRouteOptions, 'database' | 'messageEvents'>;
   publicWriteRateLimit?: PublicWriteRateLimitHook;
 };
 
@@ -38,6 +42,8 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     console: consoleOptions,
     database,
     messageEvents,
+    pandaGateway,
+    pandaReplyIngress,
     publicWriteRateLimit = allowAllPublicWriteRateLimit,
     ...fastifyOptions
   } = options;
@@ -53,10 +59,11 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     return reply.status(500).send({ error: 'internal_server_error' });
   });
 
-  registerHealthRoutes(app);
+  registerHealthRoutes(app, database ? { database } : {});
   registerBuiltStaticRoutes(app, assets);
 
   if (database) {
+    const resolvedMessageEvents = messageEvents ?? createConversationMessageEventEmitter();
     const authOptions = {
       ...auth,
       database,
@@ -67,6 +74,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     registerDashboardRoutes(app, { database });
     registerConsoleSiteRoutes(app, { database });
     registerConsoleWidgetSettingsRoutes(app, { database });
+    if (pandaGateway) registerPandaConnectionRoutes(app, { ...pandaGateway, database });
     registerConsoleStaticRoutes(
       app,
       consoleOptions?.distPath === undefined
@@ -76,10 +84,14 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     registerWidgetBootstrapRoutes(app, { database });
     registerVisitorSessionRoutes(app, { database, publicWriteRateLimit });
     registerConversationRoutes(app, { database, publicWriteRateLimit });
+    registerPandaReplyRoutes(app, { ...pandaReplyIngress, database, messageEvents: resolvedMessageEvents });
     registerVisitorMessageRoutes(app, {
       database,
-      messageEvents: messageEvents ?? createConversationMessageEventEmitter(),
+      messageEvents: resolvedMessageEvents,
       publicWriteRateLimit,
+      pandaConnectionCrypto: pandaGateway?.crypto ?? null,
+      pandaGatewayAvailable: Boolean(pandaGateway?.crypto && pandaGateway.publicAppOrigin),
+      ...(pandaGateway?.deliveryPoke ? { pandaDeliveryPoke: pandaGateway.deliveryPoke } : {}),
     });
   }
 

@@ -38,7 +38,7 @@ test('classic source retains globals without prohibited bridge or auth methods',
   assert.doesNotMatch(source, /postMessage|signIn|signOut/);
 });
 
-test('production source contains no bridge, auth method, or public test hook spill', async () => {
+test('production source exposes no auth method or public test hook spill', async () => {
   const sourceFiles = [
     '../src/types.ts', '../src/errors.ts', '../src/core.ts',
     '../src/normalize.ts', '../src/lease.ts', '../src/driver.ts',
@@ -46,9 +46,24 @@ test('production source contains no bridge, auth method, or public test hook spi
   ];
   for (const file of sourceFiles) {
     const source = await readFile(new URL(file, import.meta.url), 'utf8');
-    assert.doesNotMatch(source, /postMessage|signIn|signOut/, `${file} has prohibited API spill`);
+    assert.doesNotMatch(source, /signIn|signOut/, `${file} has prohibited auth API spill`);
     assert.doesNotMatch(source, /__test|testHook|testDriver/, `${file} exposes a test hook`);
   }
+});
+
+test('iframe shell matches the SalesPanda floating panel and mobile dialog geometry', async () => {
+  const source = await readFile(new URL('../src/iframe-driver.ts', import.meta.url), 'utf8');
+
+  assert.match(source, /width: min\(480px,/);
+  assert.match(source, /height: min\(704px,/);
+  assert.match(source, /width: 40px;[\s\S]*height: 40px;/);
+  assert.match(source, /content: "✦";/);
+  assert.match(source, /PANEL_DRAG_HANDLE_CLASS/);
+  assert.match(source, /setPointerCapture\(event\.pointerId\)/);
+  assert.match(source, /translate3d\(\$\{Math\.round\(position\.x\)\}px, \$\{Math\.round\(position\.y\)\}px, 0\)/);
+  assert.match(source, /@media \(max-width: \$\{COMPACT_BREAKPOINT_PX - 1\}px\)/);
+  assert.match(source, /\[data-state="open"\] \{[\s\S]*inset: 0;[\s\S]*width: 100vw;[\s\S]*height: 100dvh;/);
+  assert.match(source, /\[data-state="open"\] \.\$\{PANEL_CLASS\} \{[\s\S]*border-radius: 0;[\s\S]*box-shadow: none;/);
 });
 
 test('fresh public artifacts exist and have their intended module formats', async () => {

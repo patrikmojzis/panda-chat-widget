@@ -54,6 +54,10 @@ test('server build contains only executable JavaScript and compiled migrations',
     '0004_widget_panda_connection_placeholder.js',
     '0005_panda_delivery_intents.js',
     '0006_panda_delivery_intent_claims.js',
+    '0007_public_write_rate_limits.js',
+    '0008_panda_delivery_intent_replies.js',
+    '0009_panda_widget_connections.js',
+    '0010_panda_gateway_delivery.js',
   ]);
 
   for (const migrationFile of migrationFiles) {
@@ -70,9 +74,7 @@ test('server build contains only executable JavaScript and compiled migrations',
   assert.equal(serverPackage.scripts.start, 'node dist/main.js');
   assert.equal(serverPackage.scripts['db:migrate'], 'node dist/migrate.js');
   assert.equal(serverPackage.scripts['db:seed'], 'node dist/seed.js');
-  for (const script of Object.entries(serverPackage.scripts).filter(([name]) => name.startsWith('local-panda:'))) {
-    assert.match(script[1], /^node dist\/.+\.js$/, script[0]);
-  }
+  assert.equal(Object.keys(serverPackage.scripts).some((name) => name.startsWith('local-panda:')), false);
 });
 
 test('compiled Fastify serves actual hashed builds and keeps console protection intact', async () => {

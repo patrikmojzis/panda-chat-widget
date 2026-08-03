@@ -40,6 +40,16 @@ function rejection(promise) {
   );
 }
 
+function completeShellHandshake(document) {
+  const iframe = findIframe(document);
+  iframe.fireLoad();
+  document.defaultView.fireMessage({
+    source: iframe.contentWindow,
+    origin: new URL(iframe.attributes.src).origin,
+    data: { type: 'panda-chat-widget:shell-ready', protocolVersion: 1 },
+  });
+}
+
 test('classic loader preserves key aliases, metadata, and public inventory', () => {
   const realm = createClassicRealm();
   const widget = realm.execute({ 'data-site-key': ' demo-key ' });
@@ -159,7 +169,7 @@ test('same-realm conflicting duplicate before load preserves owner and persisten
   realm.execute({ 'data-public-key': 'first' });
   assert.equal(snapshots.length, beforeConflictCount + 1, 'same normalized options are a no-op');
 
-  findIframe(realm.document).fireLoad();
+  completeShellHandshake(realm.document);
   const ready = await firstPromise;
   assert.equal(ready, widget.getState());
   assert.equal(ready.lifecycle, 'ready');
@@ -189,7 +199,7 @@ test('same-realm conflicting duplicate after load stays ready and keeps first re
   const widget = realm.execute({ 'data-public-key': 'first' });
   const loader = realm.window.PandaChatWidgetLoader;
   const firstPromise = widget.init({ publicKey: 'first' });
-  findIframe(realm.document).fireLoad();
+  completeShellHandshake(realm.document);
   await firstPromise;
   const snapshots = [];
   widget.subscribe((state) => snapshots.push(state));
@@ -212,15 +222,15 @@ test('same-realm conflicting duplicate after load stays ready and keeps first re
 
   const nextPromise = widget.init({ publicKey: 'new-generation' });
   assert.equal(Object.hasOwn(widget.getState(), 'error'), false);
-  findIframe(realm.document).fireLoad();
+  completeShellHandshake(realm.document);
   const nextReady = await nextPromise;
   assert.equal(Object.hasOwn(nextReady, 'error'), false);
   widget.destroy();
 });
 
-test('classic built artifact remains a standalone IIFE without prohibited APIs', () => {
+test('classic built artifact remains a standalone IIFE with internal handshake and no auth API', () => {
   assert.doesNotMatch(classicSource, /^import\s/m);
   assert.doesNotMatch(classicSource, /^export\s/m);
-  assert.doesNotMatch(classicSource, /postMessage/);
+  assert.match(classicSource, /postMessage/);
   assert.doesNotMatch(classicSource, /signIn|signOut/);
 });

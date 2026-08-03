@@ -18,6 +18,9 @@
     },
     "./classic": "./dist/panda-chat-widget-loader.js"
   },
+  "dependencies": {
+    "@panda-chat-widget/shared": "workspace:*"
+  },
   "devDependencies": {
     "vite": "^8.0.16"
   }

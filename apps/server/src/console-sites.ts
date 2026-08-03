@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import type { FastifyInstance } from 'fastify';
-import type { Insertable } from 'kysely';
+import type { Insertable, Updateable } from 'kysely';
 
 import {
   requireAuthenticatedApi,
@@ -87,6 +87,17 @@ type ConsoleSiteReadRoute = {
   Reply: ConsoleSiteResponse | ConsoleSiteErrorResponse;
 };
 
+type ConsoleSiteUpdateRoute = {
+  Params: SiteRouteParams;
+  Body: unknown;
+  Reply: ConsoleSiteResponse | ConsoleSiteErrorResponse;
+};
+
+type ConsoleSiteDeleteRoute = {
+  Params: SiteRouteParams;
+  Reply: ConsoleSiteErrorResponse | null;
+};
+
 type ConsoleWidgetListRoute = {
   Params: SiteRouteParams;
   Reply: ConsoleWidgetListResponse | ConsoleWidgetErrorResponse;
@@ -96,6 +107,11 @@ type ConsoleWidgetCreateRoute = {
   Params: SiteRouteParams;
   Body: unknown;
   Reply: ConsoleWidgetResponse | ConsoleWidgetErrorResponse;
+};
+
+type ConsoleWidgetDeleteRoute = {
+  Params: SiteRouteParams & { widgetId: string };
+  Reply: ConsoleWidgetErrorResponse | { error: 'widget_not_found' } | null;
 };
 
 type SiteRouteParams = {
@@ -125,6 +141,11 @@ type NameRequestBody = {
   name?: unknown;
 };
 
+type SitePatchRequestBody = {
+  name?: unknown;
+  enabled?: unknown;
+};
+
 type NameReadResult =
   | {
       status: 'valid';
@@ -145,8 +166,22 @@ type SiteIdReadResult =
       reason: 'missing_site_id' | 'invalid_site_id';
     };
 
-type InvalidSiteRequestReason = 'missing_name' | 'invalid_name' | 'missing_site_id' | 'invalid_site_id';
-type InvalidWidgetRequestReason = 'missing_name' | 'invalid_name' | 'missing_site_id' | 'invalid_site_id';
+type InvalidSiteRequestReason =
+  | 'missing_name'
+  | 'invalid_name'
+  | 'missing_site_id'
+  | 'invalid_site_id'
+  | 'invalid_body'
+  | 'unknown_field'
+  | 'missing_update'
+  | 'invalid_enabled';
+type InvalidWidgetRequestReason =
+  | 'missing_name'
+  | 'invalid_name'
+  | 'missing_site_id'
+  | 'invalid_site_id'
+  | 'missing_widget_id'
+  | 'invalid_widget_id';
 
 const NAME_MAX_LENGTH = 100;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -215,6 +250,54 @@ export function registerConsoleSiteRoutes(app: FastifyInstance, options: Console
     return reply.send({ site });
   });
 
+  app.patch<ConsoleSiteUpdateRoute>('/api/console/sites/:siteId', async (request, reply) => {
+    setNoStore(reply);
+    const auth = await requireAuthenticatedApi(options.database, request, reply);
+    if (!auth) return;
+    if (!(await requireUnsafeRequestCsrf(request, reply))) return;
+
+    const siteId = readSiteId(request.params);
+    if (siteId.status === 'invalid') {
+      return reply.status(400).send({ error: 'invalid_site_request', reason: siteId.reason });
+    }
+
+    const patch = readSitePatch(request.body);
+    if (patch.status === 'invalid') {
+      return reply.status(400).send({ error: 'invalid_site_request', reason: patch.reason });
+    }
+
+    const site = await updateConsoleSite(options.database, {
+      workspaceId: auth.workspace.id,
+      siteId: siteId.siteId,
+      updates: patch.updates,
+    });
+
+    return site
+      ? reply.send({ site })
+      : reply.status(404).send({ error: 'site_not_found' });
+  });
+
+  app.delete<ConsoleSiteDeleteRoute>('/api/console/sites/:siteId', async (request, reply) => {
+    setNoStore(reply);
+    const auth = await requireAuthenticatedApi(options.database, request, reply);
+    if (!auth) return;
+    if (!(await requireUnsafeRequestCsrf(request, reply))) return;
+
+    const siteId = readSiteId(request.params);
+    if (siteId.status === 'invalid') {
+      return reply.status(400).send({ error: 'invalid_site_request', reason: siteId.reason });
+    }
+
+    const deleted = await deleteConsoleSite(options.database, {
+      workspaceId: auth.workspace.id,
+      siteId: siteId.siteId,
+    });
+
+    return deleted
+      ? reply.status(204).send(null)
+      : reply.status(404).send({ error: 'site_not_found' });
+  });
+
   app.get<ConsoleWidgetListRoute>('/api/console/sites/:siteId/widgets', async (request, reply) => {
     setNoStore(reply);
     const auth = await requireAuthenticatedApi(options.database, request, reply);
@@ -281,6 +364,29 @@ export function registerConsoleSiteRoutes(app: FastifyInstance, options: Console
 
     return reply.status(201).send({ widget });
   });
+
+  app.delete<ConsoleWidgetDeleteRoute>('/api/console/sites/:siteId/widgets/:widgetId', async (request, reply) => {
+    setNoStore(reply);
+    const auth = await requireAuthenticatedApi(options.database, request, reply);
+    if (!auth) return;
+    if (!(await requireUnsafeRequestCsrf(request, reply))) return;
+
+    const ids = readWidgetIds(request.params);
+    if (ids.status === 'invalid') {
+      return reply.status(400).send({ error: 'invalid_widget_request', reason: ids.reason });
+    }
+
+    const site = await findConsoleSite(options.database, {
+      workspaceId: auth.workspace.id,
+      siteId: ids.siteId,
+    });
+    if (!site) return reply.status(404).send({ error: 'site_not_found' });
+
+    const deleted = await deleteConsoleWidget(options.database, ids);
+    return deleted
+      ? reply.status(204).send(null)
+      : reply.status(404).send({ error: 'widget_not_found' });
+  });
 }
 
 export async function listConsoleSites(database: DatabaseClient, workspaceId: string): Promise<ConsoleSite[]> {
@@ -331,6 +437,42 @@ export async function findConsoleSite(
   return row ? toConsoleSite(row) : null;
 }
 
+export async function updateConsoleSite(
+  database: DatabaseClient,
+  input: {
+    workspaceId: string;
+    siteId: string;
+    updates: Updateable<DatabaseSchema['sites']>;
+    now?: Date;
+  },
+): Promise<ConsoleSite | null> {
+  const site = await findConsoleSite(database, input);
+  if (!site) return null;
+
+  await database
+    .updateTable('sites')
+    .set({ ...input.updates, updated_at: input.now ?? new Date() })
+    .where('id', '=', input.siteId)
+    .where('workspace_id', '=', input.workspaceId)
+    .execute();
+
+  return findConsoleSite(database, input);
+}
+
+export async function deleteConsoleSite(
+  database: DatabaseClient,
+  input: { workspaceId: string; siteId: string },
+): Promise<boolean> {
+  const deleted = await database
+    .deleteFrom('sites')
+    .where('id', '=', input.siteId)
+    .where('workspace_id', '=', input.workspaceId)
+    .returning('id')
+    .executeTakeFirst();
+
+  return Boolean(deleted);
+}
+
 export async function listConsoleWidgets(database: DatabaseClient, siteId: string): Promise<ConsoleWidget[]> {
   const rows = (await database
     .selectFrom('widgets')
@@ -366,6 +508,20 @@ export async function createConsoleWidget(
   return toConsoleWidget(row);
 }
 
+export async function deleteConsoleWidget(
+  database: DatabaseClient,
+  input: { siteId: string; widgetId: string },
+): Promise<boolean> {
+  const deleted = await database
+    .deleteFrom('widgets')
+    .where('id', '=', input.widgetId)
+    .where('site_id', '=', input.siteId)
+    .returning('id')
+    .executeTakeFirst();
+
+  return Boolean(deleted);
+}
+
 export function createPublicWidgetKey(): string {
   return `widget_${randomUUID()}`;
 }
@@ -394,6 +550,37 @@ function readName(body: unknown): NameReadResult {
   return { status: 'valid', name };
 }
 
+function readSitePatch(body: unknown):
+  | { status: 'valid'; updates: Updateable<DatabaseSchema['sites']> }
+  | { status: 'invalid'; reason: InvalidSiteRequestReason } {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    return { status: 'invalid', reason: 'invalid_body' };
+  }
+
+  const values = body as SitePatchRequestBody & Record<string, unknown>;
+  if (Object.keys(values).some((key) => key !== 'name' && key !== 'enabled')) {
+    return { status: 'invalid', reason: 'unknown_field' };
+  }
+
+  const updates: Updateable<DatabaseSchema['sites']> = {};
+  if ('name' in values) {
+    const name = readName(values);
+    if (name.status === 'invalid') return name;
+    updates.name = name.name;
+  }
+
+  if ('enabled' in values) {
+    if (typeof values.enabled !== 'boolean') {
+      return { status: 'invalid', reason: 'invalid_enabled' };
+    }
+    updates.enabled = values.enabled;
+  }
+
+  return Object.keys(updates).length > 0
+    ? { status: 'valid', updates }
+    : { status: 'invalid', reason: 'missing_update' };
+}
+
 function readSiteId(params: unknown): SiteIdReadResult {
   if (typeof params !== 'object' || params === null || !('siteId' in params)) {
     return { status: 'invalid', reason: 'missing_site_id' };
@@ -416,6 +603,24 @@ function readSiteId(params: unknown): SiteIdReadResult {
   }
 
   return { status: 'valid', siteId };
+}
+
+function readWidgetIds(params: unknown):
+  | { status: 'valid'; siteId: string; widgetId: string }
+  | { status: 'invalid'; reason: InvalidWidgetRequestReason } {
+  const site = readSiteId(params);
+  if (site.status === 'invalid') return site;
+
+  if (typeof params !== 'object' || params === null || !('widgetId' in params)) {
+    return { status: 'invalid', reason: 'missing_widget_id' };
+  }
+
+  const value = (params as { widgetId?: unknown }).widgetId;
+  if (typeof value !== 'string' || !UUID_PATTERN.test(value.trim())) {
+    return { status: 'invalid', reason: 'invalid_widget_id' };
+  }
+
+  return { status: 'valid', siteId: site.siteId, widgetId: value.trim() };
 }
 
 function toConsoleSite(row: SiteRow): ConsoleSite {

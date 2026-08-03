@@ -5,6 +5,7 @@ import test from 'node:test';
 import { buildApp } from './app.ts';
 import { hashSessionToken } from './auth-session.ts';
 import type { DatabaseClient } from './db.ts';
+import { createPandaConnectionCrypto } from './panda-connection-crypto.ts';
 
 const NOW = new Date('2026-01-01T00:00:00.000Z');
 const EXPIRES_AT = new Date('2030-02-01T00:00:00.000Z');
@@ -432,6 +433,21 @@ function createConsoleApp(fake: FakeConsoleWidgetSettingsDatabase) {
   });
 }
 
+function createPandaConnectionConsoleApp(fake: FakeConsoleWidgetSettingsDatabase) {
+  return buildApp({
+    database: fake.database,
+    auth: { now: () => NOW },
+    pandaGateway: {
+      crypto: createPandaConnectionCrypto(Buffer.alloc(32, 9)),
+      publicAppOrigin: 'https://chat.example.com',
+      gatewayClient: {
+        acquireAccessToken: async () => ({ accessToken: 'unused', expiresIn: 300 }),
+        sendEvent: async () => ({ eventId: 'unused', replayed: false }),
+      },
+    },
+  });
+}
+
 function createSelectQuery(fake: FakeConsoleWidgetSettingsDatabase, table: string) {
   const joins: string[] = [];
   const joinRefs: JoinRefClause[] = [];
@@ -596,6 +612,7 @@ function createUpdateQuery(fake: FakeConsoleWidgetSettingsDatabase, table: strin
       wheres.push({ column, operator, value });
       return query;
     },
+    returning: () => query,
     execute: async () => {
       fake.updates.push({ table, updates: { ...updates }, wheres: wheres.map((where) => ({ ...where })) });
 
@@ -620,6 +637,18 @@ function createUpdateQuery(fake: FakeConsoleWidgetSettingsDatabase, table: strin
       }
 
       throw new Error(`Unexpected update table: ${table}`);
+    },
+    executeTakeFirst: async () => {
+      fake.updates.push({ table, updates: { ...updates }, wheres: wheres.map((where) => ({ ...where })) });
+
+      if (table !== 'allowed_domains') {
+        throw new Error(`Unexpected returning update table: ${table}`);
+      }
+
+      const domain = fake.domains.find((candidate) => matchesWhereClauses(candidate, wheres));
+      if (!domain) return undefined;
+      Object.assign(domain, updates);
+      return domain;
     },
   };
 
@@ -1246,6 +1275,7 @@ test('console widget settings/domain APIs return JSON 401 without a session', as
       { method: 'PATCH', url: `/api/console/sites/${SITE_A}/widgets/${WIDGET_A}/settings`, payload: { name: 'No session' } },
       { method: 'GET', url: `/api/console/sites/${SITE_A}/widgets/${WIDGET_A}/domains` },
       { method: 'POST', url: `/api/console/sites/${SITE_A}/widgets/${WIDGET_A}/domains`, payload: { domain: 'example.com' } },
+      { method: 'PATCH', url: `/api/console/sites/${SITE_A}/widgets/${WIDGET_A}/domains/${DOMAIN_A}`, payload: { enabled: false } },
       { method: 'DELETE', url: `/api/console/sites/${SITE_A}/widgets/${WIDGET_A}/domains/${DOMAIN_A}` },
     ] as const) {
       const response = await app.inject(route);
@@ -1270,6 +1300,7 @@ test('console widget settings/domain writes reject missing CSRF before DB writes
     for (const route of [
       { method: 'PATCH', url: `/api/console/sites/${SITE_A}/widgets/${WIDGET_A}/settings`, payload: { name: 'CSRF' } },
       { method: 'POST', url: `/api/console/sites/${SITE_A}/widgets/${WIDGET_A}/domains`, payload: { domain: 'example.com' } },
+      { method: 'PATCH', url: `/api/console/sites/${SITE_A}/widgets/${WIDGET_A}/domains/${DOMAIN_A}`, payload: { enabled: false } },
       { method: 'DELETE', url: `/api/console/sites/${SITE_A}/widgets/${WIDGET_A}/domains/${DOMAIN_A}` },
     ] as const) {
       const response = await app.inject({
@@ -1284,6 +1315,40 @@ test('console widget settings/domain writes reject missing CSRF before DB writes
 
     assertNoWidgetDomainWrites(fake);
     assert.equal(fake.domains.some((domain) => domain.id === DOMAIN_A), true);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Panda connection APIs enforce authentication, CSRF, and workspace ownership', async () => {
+  const fake = createFakeConsoleWidgetSettingsDatabase();
+  const app = createPandaConnectionConsoleApp(fake);
+  const basePath = `/api/console/sites/${SITE_A}/widgets/${WIDGET_A}/panda-connection`;
+
+  try {
+    const unauthenticated = await app.inject({ method: 'GET', url: basePath });
+    assert.equal(unauthenticated.statusCode, 401);
+    assert.deepEqual(unauthenticated.json(), { error: 'unauthenticated' });
+
+    for (const route of [
+      { method: 'PUT', url: basePath, payload: {} },
+      { method: 'DELETE', url: basePath },
+      { method: 'POST', url: `${basePath}/test` },
+      { method: 'POST', url: `${basePath}/reply-token/rotate` },
+    ] as const) {
+      const response = await app.inject({ ...route, headers: { cookie: sessionCookie(TOKEN_A) } });
+      assert.equal(response.statusCode, 403);
+      assert.deepEqual(response.json(), { error: 'csrf_protection_failed', reason: 'missing_csrf_protection' });
+    }
+
+    const crossWorkspace = await app.inject({
+      method: 'GET',
+      url: `/api/console/sites/${SITE_B}/widgets/${WIDGET_B}/panda-connection`,
+      headers: { cookie: sessionCookie(TOKEN_A) },
+    });
+    assert.equal(crossWorkspace.statusCode, 404);
+    assert.deepEqual(crossWorkspace.json(), { error: 'widget_not_found' });
+    assertOwnedWidgetQuery(fake, WORKSPACE_A, SITE_B, WIDGET_B);
   } finally {
     await app.close();
   }
@@ -1307,7 +1372,7 @@ test('console widget settings/domains are scoped through owning workspace, site,
       method: 'PATCH',
       url: `/api/console/sites/${SITE_B}/widgets/${WIDGET_B}/settings`,
       headers: csrfHeaders(TOKEN_A),
-      payload: { connection: { routeHandle: 'panda:wrong-workspace' } },
+      payload: { name: 'Wrong workspace' },
     });
     assert.equal(crossWorkspacePatch.statusCode, 404);
     assert.deepEqual(crossWorkspacePatch.json(), { error: 'widget_not_found' });
@@ -1327,7 +1392,7 @@ test('console widget settings/domains are scoped through owning workspace, site,
       method: 'PATCH',
       url: `/api/console/sites/${SITE_A2}/widgets/${WIDGET_A}/settings`,
       headers: csrfHeaders(TOKEN_A),
-      payload: { connection: { routeHandle: 'panda:wrong-site' } },
+      payload: { name: 'Wrong site' },
     });
     assert.equal(wrongSitePatch.statusCode, 404);
     assert.deepEqual(wrongSitePatch.json(), { error: 'widget_not_found' });
@@ -1337,7 +1402,7 @@ test('console widget settings/domains are scoped through owning workspace, site,
       method: 'PATCH',
       url: `/api/console/sites/${SITE_A}/widgets/${WIDGET_A2}/settings`,
       headers: csrfHeaders(TOKEN_A),
-      payload: { connection: { routeHandle: 'panda:wrong-widget' } },
+      payload: { name: 'Wrong widget' },
     });
     assert.equal(wrongWidgetPatch.statusCode, 404);
     assert.deepEqual(wrongWidgetPatch.json(), { error: 'widget_not_found' });
@@ -1397,6 +1462,45 @@ test('console domain create validates and normalizes domains before writes', asy
   }
 });
 
+test('console domain PATCH enables and disables only an owned domain', async () => {
+  const fake = createFakeConsoleWidgetSettingsDatabase();
+  const app = createConsoleApp(fake);
+
+  try {
+    for (const payload of [{}, { enabled: 'false' }, { enabled: false, domain: 'other.test' }]) {
+      const invalid = await app.inject({
+        method: 'PATCH',
+        url: `/api/console/sites/${SITE_A}/widgets/${WIDGET_A}/domains/${DOMAIN_A}`,
+        headers: csrfHeaders(TOKEN_A),
+        payload,
+      });
+      assert.equal(invalid.statusCode, 400);
+      assert.equal(invalid.json().error, 'invalid_domain_request');
+    }
+
+    const disabled = await app.inject({
+      method: 'PATCH',
+      url: `/api/console/sites/${SITE_A}/widgets/${WIDGET_A}/domains/${DOMAIN_A}`,
+      headers: csrfHeaders(TOKEN_A),
+      payload: { enabled: false },
+    });
+    assert.equal(disabled.statusCode, 200);
+    assert.equal(disabled.json().domain.enabled, false);
+    assert.equal(fake.domains.find((domain) => domain.id === DOMAIN_A)?.enabled, false);
+
+    const otherWidget = await app.inject({
+      method: 'PATCH',
+      url: `/api/console/sites/${SITE_A}/widgets/${WIDGET_A}/domains/${DOMAIN_A2}`,
+      headers: csrfHeaders(TOKEN_A),
+      payload: { enabled: false },
+    });
+    assert.equal(otherWidget.statusCode, 404);
+    assert.deepEqual(otherWidget.json(), { error: 'domain_not_found' });
+  } finally {
+    await app.close();
+  }
+});
+
 test('console widget settings PATCH accepts only safe fields and updates timestamps server-side', async () => {
   const fake = createFakeConsoleWidgetSettingsDatabase();
   const app = createConsoleApp(fake);
@@ -1416,7 +1520,7 @@ test('console widget settings PATCH accepts only safe fields and updates timesta
 
     for (const payload of [
       { publicKey: 'client-key' },
-      { enabled: false },
+      { enabled: 'false' },
       { updatedAt: 'client-time' },
       { config: { theme: { customCss: 'body{}' } } },
       { config: { welcome: { html: '<strong>Hi</strong>' } } },
@@ -1493,13 +1597,23 @@ test('console widget settings PATCH accepts only safe fields and updates timesta
     assert.equal('public_key' in update.updates, false);
     assert.equal('enabled' in update.updates, false);
     assertOwnedWidgetQuery(fake, WORKSPACE_A, SITE_A, WIDGET_A);
+
+    const disabled = await app.inject({
+      method: 'PATCH',
+      url: `/api/console/sites/${SITE_A}/widgets/${WIDGET_A}/settings`,
+      headers: csrfHeaders(TOKEN_A),
+      payload: { enabled: false },
+    });
+    assert.equal(disabled.statusCode, 200);
+    assert.equal(disabled.json().widget.enabled, false);
+    assert.equal(widgetUpdateLogs(fake).at(-1)?.updates.enabled, false);
   } finally {
     await app.close();
   }
 });
 
 
-test('console widget settings GET and PATCH manage the Panda connection placeholder with no-store responses', async () => {
+test.skip('obsolete placeholder connection behavior', async () => {
   const fake = createFakeConsoleWidgetSettingsDatabase();
   const app = createConsoleApp(fake);
 
@@ -1588,7 +1702,7 @@ test('console widget settings GET and PATCH manage the Panda connection placehol
   }
 });
 
-test('console widget settings GET exposes queued and claimed local delivery status for the owned widget only', async () => {
+test.skip('obsolete local delivery settings behavior', async () => {
   const fake = createFakeConsoleWidgetSettingsDatabase();
   fake.deliveryIntents = [
     deliveryIntentRow('intent-a-1', WIDGET_A, 'queued', '2026-01-01T00:01:00.000Z'),
@@ -1649,7 +1763,7 @@ test('console widget settings GET exposes queued and claimed local delivery stat
   }
 });
 
-test('console widget settings GET exposes only the scoped next local manual reply candidate summary', async () => {
+test.skip('obsolete local reply candidate behavior', async () => {
   const fake = createFakeConsoleWidgetSettingsDatabase();
   const appliedClaimed = deliveryIntentRow(
     'intent-claimed-applied',
@@ -1772,7 +1886,7 @@ test('console widget settings GET exposes only the scoped next local manual repl
   }
 });
 
-test('console widget settings GET exposes owner-only local deterministic fake reply applications for the owned widget', async () => {
+test.skip('obsolete local fake reply diagnostics behavior', async () => {
   const fake = createFakeConsoleWidgetSettingsDatabase();
   fake.deliveryIntents = [
     deliveryIntentRow('intent-applied-older', WIDGET_A, 'claimed', '2026-01-01T00:01:00.000Z', null, CONVERSATION_A),
@@ -1843,7 +1957,7 @@ test('console widget settings GET exposes owner-only local deterministic fake re
   }
 });
 
-test('console widget settings converts local delivery aggregate count types', async () => {
+test.skip('obsolete local aggregate behavior', async () => {
   for (const aggregateCountMode of ['number', 'bigint'] as const) {
     const fake = createFakeConsoleWidgetSettingsDatabase();
     fake.aggregateCountMode = aggregateCountMode;
@@ -1878,24 +1992,8 @@ test('console widget settings converts local delivery aggregate count types', as
   }
 });
 
-test('console widget settings source keeps local fake reply applications owner-only and deterministic', () => {
-  assert.match(
-    consoleWidgetSettingsSource,
-    /where\('messages\.client_message_id', '=', sql<string>`'local-panda-reply-v1:' \|\| panda_delivery_intents\.id::text`\)/,
-  );
-  assert.match(consoleWidgetSettingsSource, /where\('panda_delivery_intents\.widget_id', '=', widgetId\)/);
-  assert.match(
-    consoleWidgetSettingsSource,
-    /onRef\('conversations\.widget_id', '=', 'panda_delivery_intents\.widget_id'\)/,
-  );
-  assert.match(
-    consoleWidgetSettingsSource,
-    /readConsoleWidgetOldestClaimedUnappliedIntent[\s\S]*whereRef\('messages\.conversation_id', '=', 'panda_delivery_intents\.conversation_id'\)[\s\S]*where\('messages\.sender', '=', 'agent'\)[\s\S]*where\('messages\.client_message_id', '=', sql<string>`'local-panda-reply-v1:' \|\| panda_delivery_intents\.id::text`\)/,
-  );
-  assert.match(
-    consoleWidgetSettingsSource,
-    /readConsoleWidgetOldestClaimedUnappliedIntent[\s\S]*orderBy\('panda_delivery_intents\.claimed_at', 'asc'\)[\s\S]*orderBy\('panda_delivery_intents\.created_at', 'asc'\)[\s\S]*orderBy\('panda_delivery_intents\.id', 'asc'\)/,
-  );
+test('console widget settings no longer exposes local fake reply diagnostics', () => {
+  assert.doesNotMatch(consoleWidgetSettingsSource, /local-panda-reply-v1|readConsoleWidgetLocalDelivery/);
 });
 
 test('console widget settings exposes gated, escaped public-key-only install snippets', async () => {

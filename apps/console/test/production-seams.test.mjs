@@ -7,7 +7,7 @@ import { rmSync } from 'node:fs';
 
 const CACHE_DIR = '/tmp/pcw-r6-vite-test-cache-' + process.pid;
 let vite;
-let appMod, apiMod, helpersMod, localReplyMod;
+let appMod, apiMod;
 
 before(async () => {
   vite = await createServer({
@@ -20,8 +20,6 @@ before(async () => {
   });
   appMod = await vite.ssrLoadModule('/src/App.tsx');
   apiMod = await vite.ssrLoadModule('/src/console-api.ts');
-  helpersMod = await vite.ssrLoadModule('/src/widget-settings-helpers.ts');
-  localReplyMod = await vite.ssrLoadModule('/src/local-manual-reply-command.ts');
 });
 
 after(async () => {
@@ -142,105 +140,6 @@ test('Sites route renders a stable programmatic heading focus target', () => {
 });
 
 // ═══════════════════════════════════════════════════════════════
-// Stale-copy scope with real constructor/reducer (dirty via copyStarted+ID)
-// ═══════════════════════════════════════════════════════════════
-describe('localManualReplyStateForScope with real fixtures', () => {
-  function makeDirtySuccessState(scope) {
-    let s = localReplyMod.createLocalManualReplyState(scope);
-    s = localReplyMod.reduceLocalManualReplyState(s, { type: 'draftChanged', draft: 'dirty' });
-    s = localReplyMod.reduceLocalManualReplyState(s, { type: 'copyStarted', requestId: 41, command: s.command });
-    s = localReplyMod.reduceLocalManualReplyState(s, { type: 'copySucceeded', requestId: 41, command: s.command });
-    return s;
-  }
-  function makeDirtyFailureState(scope) {
-    let s = localReplyMod.createLocalManualReplyState(scope);
-    s = localReplyMod.reduceLocalManualReplyState(s, { type: 'draftChanged', draft: 'fail-dirty' });
-    s = localReplyMod.reduceLocalManualReplyState(s, { type: 'copyStarted', requestId: 42, command: s.command });
-    s = localReplyMod.reduceLocalManualReplyState(s, { type: 'copyFailed', requestId: 42, command: s.command });
-    return s;
-  }
-  test('same scope preserves identity', () => {
-    const scope = { siteId: 's1', widgetId: 'w1', candidateId: 'c1' };
-    const dirty = makeDirtySuccessState(scope);
-    assert.equal(helpersMod.localManualReplyStateForScope(dirty, scope), dirty);
-  });
-  test('site change returns exact real defaults', () => {
-    const dirty = makeDirtySuccessState({ siteId: 's1', widgetId: 'w1', candidateId: 'c1' });
-    assert.ok(dirty.copiedCommand !== null, 'precondition: dirty has copiedCommand');
-    assert.ok(dirty.latestCopyRequestId !== null, 'precondition: dirty has latestCopyRequestId');
-    const newScope = { siteId: 's2', widgetId: 'w1', candidateId: 'c1' };
-    const result = helpersMod.localManualReplyStateForScope(dirty, newScope);
-    assert.notEqual(result, dirty);
-    assert.deepEqual(result, localReplyMod.createLocalManualReplyState(newScope));
-    assert.equal(result.copiedCommand, null); assert.equal(result.copyErrorCommand, null);
-  });
-  test('widget change returns exact real defaults', () => {
-    const dirty = makeDirtyFailureState({ siteId: 's1', widgetId: 'w1', candidateId: 'c1' });
-    assert.ok(dirty.copyErrorCommand !== null, 'precondition: dirty has copyErrorCommand');
-    const newScope = { siteId: 's1', widgetId: 'w2', candidateId: 'c1' };
-    const result = helpersMod.localManualReplyStateForScope(dirty, newScope);
-    assert.notEqual(result, dirty);
-    assert.deepEqual(result, localReplyMod.createLocalManualReplyState(newScope));
-  });
-  test('candidate change returns exact real defaults', () => {
-    const dirty = makeDirtySuccessState({ siteId: 's1', widgetId: 'w1', candidateId: 'c1' });
-    const newScope = { siteId: 's1', widgetId: 'w1', candidateId: 'c2' };
-    const result = helpersMod.localManualReplyStateForScope(dirty, newScope);
-    assert.notEqual(result, dirty);
-    const expected = localReplyMod.createLocalManualReplyState(newScope);
-    assert.deepEqual(result, expected);
-    assert.equal(result.draft, localReplyMod.DEFAULT_LOCAL_MANUAL_REPLY_TEXT);
-    assert.equal(result.copiedCommand, null); assert.equal(result.copyErrorCommand, null);
-    assert.equal(result.latestCopyRequestId, null);
-  });
-});
-
-// ═══════════════════════════════════════════════════════════════
-// Subscribe/copy wiring
-// ═══════════════════════════════════════════════════════════════
-describe('subscribeLocalManualReplyCopy: exact coordinator callback and returned unsubscribe', () => {
-  test('passes exact dispatch, returns exact unsubscribe, invokes unsubscribe', () => {
-    let unsubCalls = 0;
-    const subscribeCalls = [];
-    const sentinelUnsub = () => { unsubCalls++; };
-    const fakeCoordinator = { subscribe(d) { subscribeCalls.push(d); return sentinelUnsub; } };
-    const dispatch = () => {};
-    const unsub = helpersMod.subscribeLocalManualReplyCopy(dispatch, fakeCoordinator);
-    assert.equal(subscribeCalls.length, 1);
-    assert.equal(subscribeCalls[0], dispatch);
-    assert.equal(unsub, sentinelUnsub);
-    unsub();
-    assert.equal(unsubCalls, 1);
-  });
-});
-
-describe('copyLocalManualReplyCommand: exact command/getter call and returned Promise<boolean>', () => {
-  test('calls coordinator.copy once with exact args and returns its promise', async () => {
-    const copyCalls = [];
-    let getterCount = 0;
-    const sentinelClipboard = {};
-    const sentinelPromise = Promise.resolve(true);
-    const fakeCoordinator = {
-      copy(cmd, getter) {
-        copyCalls.push({ cmd, getter });
-        const cb = getter();
-        assert.equal(cb, sentinelClipboard);
-        return sentinelPromise;
-      },
-    };
-    const getClipboard = () => { getterCount++; return sentinelClipboard; };
-    const result = helpersMod.copyLocalManualReplyCommand('test-cmd', getClipboard, fakeCoordinator);
-    assert.equal(result, sentinelPromise, 'must return exact coordinator promise');
-    assert.equal(copyCalls.length, 1, 'coordinator.copy called exactly once');
-    assert.equal(copyCalls[0].cmd, 'test-cmd');
-    assert.equal(copyCalls[0].getter, getClipboard, 'getter identity forwarded');
-    assert.equal(getterCount, 1, 'getClipboard invoked exactly once');
-    const resolved = await result;
-    assert.equal(resolved, true);
-  });
-});
-
-// ═══════════════════════════════════════════════════════════════
 // API request table with special-character IDs, exact sentinels,
 // per-function 404, bodylessness, and global traps
 // ═══════════════════════════════════════════════════════════════
@@ -314,7 +213,10 @@ describe('console-api request contracts via fake fetch', { concurrency: false },
   const WIDGET_SENTINEL = Object.freeze({ id: 'widget-sentinel', name: 'Widget / 漢', publicKey: 'pk-漢' });
   const DOMAIN_SENTINEL = Object.freeze({ id: 'domain-sentinel', domain: 'example.com', createdAt: '2026-01-01T00:00:00Z' });
   const CONTEXT_SENTINEL = Object.freeze({ user: Object.freeze({ email: 'a@b.c' }), workspace: Object.freeze({ name: 'W / ž' }) });
-  const SETTINGS_SENTINEL = Object.freeze({ widget: {}, config: {}, install: {}, connection: {} });
+  const SETTINGS_SENTINEL = Object.freeze({ widget: {}, config: {}, install: {} });
+  const PANDA_CONNECTION_SENTINEL = Object.freeze({ status: 'configured', secretConfigured: true, replyTokenConfigured: true });
+  const PANDA_TEST_SENTINEL = Object.freeze({ ok: true });
+  const PANDA_TOKEN_SENTINEL = Object.freeze({ replyToken: 'pcwr_once' });
 
   const SETUP_STATUS_RESPONSE = Object.freeze({ setupRequired: false });
   const SITE_LIST_RESPONSE = Object.freeze({ sites: Object.freeze([SITE_SENTINEL]) });
@@ -333,13 +235,22 @@ describe('console-api request contracts via fake fetch', { concurrency: false },
     { fn: 'listSites', args: [], method: 'GET', path: '/api/console/sites', response: SITE_LIST_RESPONSE, expectedIdentity: SITE_LIST_RESPONSE.sites, exactResult: (r) => { assert.deepEqual(r[0], SITE_SENTINEL); assert.equal(r.length, 1); } },
     { fn: 'getSite', args: ['site / ž'], method: 'GET', path: '/api/console/sites/site%20%2F%20%C5%BE', response: SITE_RESPONSE, expectedIdentity: SITE_SENTINEL, exactResult: (r) => { assert.deepEqual(r, SITE_SENTINEL); assert.equal(r.id, 'site-sentinel'); } },
     { fn: 'createSite', args: [{ name: 'S' }], method: 'POST', path: '/api/console/sites', hasBody: true, expectedBody: { name: 'S' }, response: SITE_RESPONSE, expectedIdentity: SITE_SENTINEL, exactResult: (r) => { assert.deepEqual(r, SITE_SENTINEL); assert.equal(r.id, 'site-sentinel'); } },
+    { fn: 'updateSite', args: ['site / ž', { name: 'Renamed', enabled: false }], method: 'PATCH', path: '/api/console/sites/site%20%2F%20%C5%BE', hasBody: true, expectedBody: { name: 'Renamed', enabled: false }, response: SITE_RESPONSE, expectedIdentity: SITE_SENTINEL, exactResult: (r) => { assert.deepEqual(r, SITE_SENTINEL); } },
+    { fn: 'deleteSite', args: ['site / ž'], method: 'DELETE', path: '/api/console/sites/site%20%2F%20%C5%BE', status: 204, expectedIdentity: undefined, exactResult: (r) => { assert.equal(r, undefined); } },
     { fn: 'listWidgets', args: ['site / ž'], method: 'GET', path: '/api/console/sites/site%20%2F%20%C5%BE/widgets', response: WIDGET_LIST_RESPONSE, expectedIdentity: WIDGET_LIST_RESPONSE.widgets, exactResult: (r) => { assert.deepEqual(r[0], WIDGET_SENTINEL); assert.equal(r.length, 1); } },
     { fn: 'createWidget', args: ['site / ž', { name: 'W' }], method: 'POST', path: '/api/console/sites/site%20%2F%20%C5%BE/widgets', hasBody: true, expectedBody: { name: 'W' }, response: WIDGET_RESPONSE, expectedIdentity: WIDGET_SENTINEL, exactResult: (r) => { assert.deepEqual(r, WIDGET_SENTINEL); assert.equal(r.id, 'widget-sentinel'); } },
+    { fn: 'deleteWidget', args: ['site / ž', 'widget / 漢'], method: 'DELETE', path: '/api/console/sites/site%20%2F%20%C5%BE/widgets/widget%20%2F%20%E6%BC%A2', status: 204, expectedIdentity: undefined, exactResult: (r) => { assert.equal(r, undefined); } },
     { fn: 'getWidgetSettings', args: ['site / ž', 'widget / 漢'], method: 'GET', path: '/api/console/sites/site%20%2F%20%C5%BE/widgets/widget%20%2F%20%E6%BC%A2/settings', response: SETTINGS_SENTINEL, expectedIdentity: SETTINGS_SENTINEL, exactResult: (r) => { assert.deepEqual(r, SETTINGS_SENTINEL); } },
     { fn: 'updateWidgetSettings', args: ['site / ž', 'widget / 漢', { name: 'N' }], method: 'PATCH', path: '/api/console/sites/site%20%2F%20%C5%BE/widgets/widget%20%2F%20%E6%BC%A2/settings', hasBody: true, expectedBody: { name: 'N' }, response: SETTINGS_SENTINEL, expectedIdentity: SETTINGS_SENTINEL, exactResult: (r) => { assert.deepEqual(r, SETTINGS_SENTINEL); } },
+    { fn: 'getPandaWidgetConnection', args: ['site / ž', 'widget / 漢'], method: 'GET', path: '/api/console/sites/site%20%2F%20%C5%BE/widgets/widget%20%2F%20%E6%BC%A2/panda-connection', response: PANDA_CONNECTION_SENTINEL, expectedIdentity: PANDA_CONNECTION_SENTINEL, exactResult: (r) => { assert.equal(r.secretConfigured, true); } },
+    { fn: 'savePandaWidgetConnection', args: ['site / ž', 'widget / 漢', { gatewayBaseUrl: 'https://gw.example', eventType: 'widget.message', clientId: 'client', clientSecret: 'write-only' }], method: 'PUT', path: '/api/console/sites/site%20%2F%20%C5%BE/widgets/widget%20%2F%20%E6%BC%A2/panda-connection', hasBody: true, expectedBody: { gatewayBaseUrl: 'https://gw.example', eventType: 'widget.message', clientId: 'client', clientSecret: 'write-only' }, response: PANDA_CONNECTION_SENTINEL, expectedIdentity: PANDA_CONNECTION_SENTINEL, exactResult: (r) => { assert.equal(r.status, 'configured'); } },
+    { fn: 'disconnectPandaWidgetConnection', args: ['site / ž', 'widget / 漢'], method: 'DELETE', path: '/api/console/sites/site%20%2F%20%C5%BE/widgets/widget%20%2F%20%E6%BC%A2/panda-connection', status: 204, expectedIdentity: undefined, exactResult: (r) => { assert.equal(r, undefined); } },
+    { fn: 'testPandaWidgetConnection', args: ['site / ž', 'widget / 漢'], method: 'POST', path: '/api/console/sites/site%20%2F%20%C5%BE/widgets/widget%20%2F%20%E6%BC%A2/panda-connection/test', response: PANDA_TEST_SENTINEL, expectedIdentity: PANDA_TEST_SENTINEL, exactResult: (r) => { assert.equal(r.ok, true); } },
+    { fn: 'rotatePandaWidgetReplyToken', args: ['site / ž', 'widget / 漢'], method: 'POST', path: '/api/console/sites/site%20%2F%20%C5%BE/widgets/widget%20%2F%20%E6%BC%A2/panda-connection/reply-token/rotate', response: PANDA_TOKEN_SENTINEL, expectedIdentity: PANDA_TOKEN_SENTINEL, exactResult: (r) => { assert.equal(r.replyToken, 'pcwr_once'); } },
     { fn: 'listWidgetDomains', args: ['site / ž', 'widget / 漢'], method: 'GET', path: '/api/console/sites/site%20%2F%20%C5%BE/widgets/widget%20%2F%20%E6%BC%A2/domains', response: DOMAIN_LIST_RESPONSE, expectedIdentity: DOMAIN_LIST_RESPONSE.domains, exactResult: (r) => { assert.deepEqual(r[0], DOMAIN_SENTINEL); assert.equal(r.length, 1); } },
     { fn: 'createWidgetDomain', args: ['site / ž', 'widget / 漢', { domain: 'x.com' }], method: 'POST', path: '/api/console/sites/site%20%2F%20%C5%BE/widgets/widget%20%2F%20%E6%BC%A2/domains', hasBody: true, expectedBody: { domain: 'x.com' }, response: DOMAIN_RESPONSE, expectedIdentity: DOMAIN_SENTINEL, exactResult: (r) => { assert.deepEqual(r, DOMAIN_SENTINEL); assert.equal(r.id, 'domain-sentinel'); } },
     { fn: 'deleteWidgetDomain', args: ['site / ž', 'widget / 漢', 'domain / ü'], method: 'DELETE', path: '/api/console/sites/site%20%2F%20%C5%BE/widgets/widget%20%2F%20%E6%BC%A2/domains/domain%20%2F%20%C3%BC', status: 204, expectedIdentity: undefined, exactResult: (r) => { assert.equal(r, undefined); } },
+    { fn: 'updateWidgetDomain', args: ['site / ž', 'widget / 漢', 'domain / ü', false], method: 'PATCH', path: '/api/console/sites/site%20%2F%20%C5%BE/widgets/widget%20%2F%20%E6%BC%A2/domains/domain%20%2F%20%C3%BC', hasBody: true, expectedBody: { enabled: false }, response: DOMAIN_RESPONSE, expectedIdentity: DOMAIN_SENTINEL, exactResult: (r) => { assert.deepEqual(r, DOMAIN_SENTINEL); } },
   ];
 
   for (const { fn, args, method, path, hasBody, expectedBody, status, response, expectedIdentity, exactResult } of table) {
@@ -393,77 +304,4 @@ describe('console-api request contracts via fake fetch', { concurrency: false },
     // document must match original presence
     if (!hadDocument) { assert.ok(!('document' in globalThis), 'document must be absent if originally absent'); }
   });
-});
-
-// ═══════════════════════════════════════════════════════════════
-// Widget settings helpers: DTO fields, candidate details, diagnostics
-// ═══════════════════════════════════════════════════════════════
-describe('NEXT_LOCAL_REPLY_CANDIDATE_FIELDS exact tuple', () => {
-  test('exactly 7 frozen fields in order', () => {
-    assert.deepEqual([...helpersMod.NEXT_LOCAL_REPLY_CANDIDATE_FIELDS], ['id', 'status', 'conversationId', 'visitorMessageId', 'clientMessageId', 'createdAt', 'claimedAt']);
-  });
-});
-
-describe('nextLocalReplyCandidateDetails via throwing Proxy', () => {
-  test('accesses only the 7 allowed fields', () => {
-    const candidate = new Proxy(Object.create(null), {
-      ownKeys() { throw new Error('ownKeys called'); },
-      get(_, key) {
-        if (typeof key === 'symbol' || key === 'then') return undefined;
-        if (!['id','status','conversationId','visitorMessageId','clientMessageId','createdAt','claimedAt'].includes(key)) throw new Error(`Unexpected: ${String(key)}`);
-        return key === 'claimedAt' ? null : `val-${String(key)}`;
-      },
-    });
-    const details = helpersMod.nextLocalReplyCandidateDetails(candidate);
-    assert.equal(details.length, 6);
-    assert.deepEqual(details.map(d => d.label), ['status','conversationId','visitorMessageId','clientMessageId','createdAt','claimedAt']);
-    assert.equal(details[5].value, 'not claimed yet');
-  });
-});
-
-describe('loadLocalDiagnostics', () => {
-  test('ready with candidateChanged detection', async () => {
-    const localDelivery = Object.freeze({ nextLocalReplyCandidate: { id: 'new-c' }, queuedIntentCount: 0, claimedIntentCount: 0, appliedLocalReplyCount: 0, lastQueuedAt: null, lastClaimedAt: null, lastAppliedLocalReplyAt: null });
-    const response = new Proxy(Object.create(null), {
-      get(_, key) {
-        if (typeof key === 'symbol' || key === 'then') return undefined;
-        if (key === 'connection') return new Proxy(Object.create(null), {
-          get(_, ck) {
-            if (typeof ck === 'symbol' || ck === 'then') return undefined;
-            if (ck === 'localDelivery') return localDelivery;
-            throw new Error(`forbidden: connection.${String(ck)}`);
-          },
-        });
-        throw new Error(`forbidden: ${String(key)}`);
-      },
-    });
-    const calls = [];
-    const r = await helpersMod.loadLocalDiagnostics('s1', 'w1', 'old-c', { getWidgetSettings: async (s, w) => { calls.push([s,w]); return response; }, isCurrent: () => true });
-    assert.deepEqual(calls, [['s1','w1']]); assert.equal(r.status, 'ready'); assert.equal(r.localDelivery, localDelivery); assert.equal(r.candidateChanged, true);
-  });
-  test('candidateChanged false', async () => {
-    const ld = { nextLocalReplyCandidate: { id: 'same' }, queuedIntentCount: 0, claimedIntentCount: 0, appliedLocalReplyCount: 0, lastQueuedAt: null, lastClaimedAt: null, lastAppliedLocalReplyAt: null };
-    const r = await helpersMod.loadLocalDiagnostics('s1', 'w1', 'same', { getWidgetSettings: async () => ({ connection: { localDelivery: ld } }), isCurrent: () => true });
-    assert.equal(r.candidateChanged, false);
-  });
-  test('stale success', async () => { assert.deepEqual(await helpersMod.loadLocalDiagnostics('s1','w1',null,{ getWidgetSettings: async () => ({ connection: { localDelivery: { nextLocalReplyCandidate: null } } }), isCurrent: () => false }), { status: 'stale' }); });
-  test('stale error', async () => { assert.deepEqual(await helpersMod.loadLocalDiagnostics('s1','w1',null,{ getWidgetSettings: async () => { throw new Error('net'); }, isCurrent: () => false }), { status: 'stale' }); });
-  test('generic error when current', async () => { assert.deepEqual(await helpersMod.loadLocalDiagnostics('s1','w1',null,{ getWidgetSettings: async () => { throw new Error('net'); }, isCurrent: () => true }), { status: 'error' }); });
-});
-
-describe('mergeLocalDiagnostics preserves unrelated identities', () => {
-  test('merges only localDelivery, preserves all else', () => {
-    const domains = [{ id: 'd1', domain: 'x.com', createdAt: '2026-01-01T00:00:00Z' }];
-    const sw = Object.freeze({ name: 'W', publicKey: 'pk' });
-    const sc = Object.freeze({ assistant: { displayName: 'A' }, launcher: { label: 'L', icon: 'message' }, welcome: { title: 'T', subtitle: 'S' }, theme: { colorMode: 'light', accent: 'blue', radius: 'md' } });
-    const si = Object.freeze({ snippetAvailable: true, snippet: '<script>' });
-    const od = Object.freeze({ nextLocalReplyCandidate: null, queuedIntentCount: 0, claimedIntentCount: 0, appliedLocalReplyCount: 0, lastQueuedAt: null, lastClaimedAt: null, lastAppliedLocalReplyAt: null });
-    const state = { status: 'ready', settings: { widget: sw, config: sc, install: si, connection: { status: 'configured_placeholder', routeHandle: 'r', localDelivery: od } }, domains };
-    const nd = Object.freeze({ nextLocalReplyCandidate: { id: 'new' }, queuedIntentCount: 1, claimedIntentCount: 0, appliedLocalReplyCount: 0, lastQueuedAt: null, lastClaimedAt: null, lastAppliedLocalReplyAt: null });
-    const m = helpersMod.mergeLocalDiagnostics(state, nd);
-    assert.equal(m.settings.widget, sw); assert.equal(m.settings.config, sc); assert.equal(m.settings.install, si);
-    assert.equal(m.settings.connection.status, 'configured_placeholder'); assert.equal(m.settings.connection.routeHandle, 'r');
-    assert.equal(m.settings.connection.localDelivery, nd); assert.equal(m.domains, domains);
-  });
-  test('non-ready unchanged', () => { const s = { status: 'loading' }; assert.equal(helpersMod.mergeLocalDiagnostics(s, {}), s); });
 });

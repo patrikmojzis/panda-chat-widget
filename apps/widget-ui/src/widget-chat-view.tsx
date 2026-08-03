@@ -5,7 +5,14 @@ import type {
   ReactNode,
   RefObject,
 } from 'react';
+import Markdown, { type Components } from 'react-markdown';
 import type { WidgetConversationMessage } from './widget-chat';
+
+const markdownComponents: Components = {
+  a({ node: _node, ...props }) {
+    return <a {...props} target="_blank" rel="noreferrer noopener" />;
+  },
+};
 
 type WidgetStateMessageProps = {
   tone: 'loading' | 'empty' | 'error';
@@ -61,19 +68,37 @@ export function WidgetEmptyConversation({ title, subtitle }: { title: string; su
 export function WidgetMessageList({
   assistantName,
   messages,
+  showTyping = false,
 }: {
   assistantName: string;
   messages: WidgetConversationMessage[];
+  showTyping?: boolean;
 }) {
   return (
     <ol className="widget-chat__message-list">
       {messages.map((message) => (
         <li key={message.id} className="widget-chat__message" data-sender={message.sender}>
           <span className="sr-only">{message.sender === 'visitor' ? 'You' : assistantName}: </span>
-          <p>{message.body}</p>
+          <div className="widget-chat__message-content">
+            <Markdown components={markdownComponents} skipHtml>{message.body}</Markdown>
+          </div>
         </li>
       ))}
+      {showTyping ? (
+        <li className="widget-chat__typing-item">
+          <WidgetTypingIndicator assistantName={assistantName} />
+        </li>
+      ) : null}
     </ol>
+  );
+}
+
+export function WidgetTypingIndicator({ assistantName }: { assistantName: string }) {
+  return (
+    <div className="widget-chat__typing" role="status" aria-label={`${assistantName} is typing`}>
+      <span className="sr-only">{assistantName} is typing…</span>
+      <span className="widget-chat__typing-bloom" aria-hidden="true">✦</span>
+    </div>
   );
 }
 

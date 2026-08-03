@@ -1,8 +1,10 @@
-/**
- * Temporary iframe-load readiness adapter for S1.
- * Reports ready on iframe 'load' event, error on 'error' or 10s timeout.
- * S2 replaces this with exact-origin handshake + shell-ready.
- */
+/** Exact-origin iframe handshake and shell-ready driver. */
+
+import {
+  createPandaChatWidgetHandshake,
+  isPandaChatWidgetProtocolMessage,
+  isPandaChatWidgetShellReady,
+} from '@panda-chat-widget/shared/widget-protocol';
 
 import type { WidgetDriver, WidgetDriverCallbacks } from './driver.js';
 
@@ -12,6 +14,7 @@ const LAUNCHER_CONTAINER_CLASS = 'panda-chat-widget-launcher-container';
 const LAUNCHER_BUTTON_CLASS = 'panda-chat-widget-launcher-button';
 const PANEL_ID = 'panda-chat-widget-panel';
 const PANEL_CLASS = 'panda-chat-widget-panel';
+const PANEL_DRAG_HANDLE_CLASS = 'panda-chat-widget-panel-drag-handle';
 const PANEL_CLOSE_BUTTON_CLASS = 'panda-chat-widget-panel-close';
 const IFRAME_CLASS = 'panda-chat-widget-frame';
 const LAUNCHER_LABEL = 'Open chat';
@@ -20,7 +23,26 @@ const PANEL_LABEL = 'Chat widget';
 const IFRAME_TITLE = 'Panda chat widget';
 const WIDGET_IFRAME_PATH = 'widget.html';
 const CLOSE_LABEL = 'Close chat';
-const LOAD_TIMEOUT_MS = 10_000;
+const HANDSHAKE_TIMEOUT_MS = 10_000;
+const DRAG_THRESHOLD_PX = 4;
+const COMPACT_BREAKPOINT_PX = 640;
+
+type Point = { x: number; y: number };
+
+type PanelDragState = {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  originX: number;
+  originY: number;
+  width: number;
+  height: number;
+  dragging: boolean;
+};
+
+function clamp(value: number, minimum: number, maximum: number): number {
+  return Math.min(maximum, Math.max(minimum, value));
+}
 
 function buildWidgetIframeUrl(publicKey: string, baseUrl: string): string {
   const base = baseUrl.endsWith('/') ? baseUrl : baseUrl + '/';
@@ -47,8 +69,8 @@ const STYLE_CSS = `
 #${LAUNCHER_CONTAINER_ID} .${PANEL_CLASS} {
   box-sizing: border-box;
   position: relative;
-  width: min(400px, calc(100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
-  height: min(680px, calc(100dvh - 24px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)));
+  width: min(480px, calc(100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+  height: min(704px, calc(100dvh - 24px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)));
   min-height: min(360px, calc(100dvh - 24px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)));
   border: 1px solid rgba(17, 24, 39, 0.12);
   border-radius: 24px;
@@ -66,6 +88,22 @@ const STYLE_CSS = `
   display: block;
   height: 100%;
   width: 100%;
+}
+#${LAUNCHER_CONTAINER_ID} .${PANEL_DRAG_HANDLE_CLASS} {
+  position: absolute;
+  top: 0;
+  right: 52px;
+  left: 0;
+  z-index: 1;
+  height: 64px;
+  cursor: grab;
+  touch-action: none;
+}
+#${LAUNCHER_CONTAINER_ID}[data-dragging="true"] {
+  user-select: none;
+}
+#${LAUNCHER_CONTAINER_ID}[data-dragging="true"] .${PANEL_DRAG_HANDLE_CLASS} {
+  cursor: grabbing;
 }
 #${LAUNCHER_CONTAINER_ID} .${PANEL_CLOSE_BUTTON_CLASS} {
   appearance: none;
@@ -112,8 +150,8 @@ const STYLE_CSS = `
   appearance: none;
   box-sizing: border-box;
   position: relative;
-  width: 52px;
-  height: 52px;
+  width: 40px;
+  height: 40px;
   overflow: hidden;
   border: 0;
   border-radius: 999px;
@@ -127,27 +165,23 @@ const STYLE_CSS = `
   transition: transform 140ms ease, box-shadow 140ms ease;
 }
 #${LAUNCHER_CONTAINER_ID} .${LAUNCHER_BUTTON_CLASS}::before {
-  box-sizing: border-box;
   position: absolute;
-  top: 15px;
-  left: 14px;
-  width: 24px;
-  height: 20px;
-  border: 2px solid currentColor;
-  border-radius: 8px;
-  content: "";
+  inset: 0;
+  display: grid;
+  place-items: center;
+  content: "✦";
+  font-size: 18px;
+  line-height: 1;
 }
 #${LAUNCHER_CONTAINER_ID} .${LAUNCHER_BUTTON_CLASS}::after {
   position: absolute;
-  top: 31px;
-  left: 19px;
-  width: 7px;
-  height: 7px;
-  border-bottom: 2px solid currentColor;
-  border-left: 2px solid currentColor;
-  background: #111827;
+  top: 9px;
+  right: 9px;
+  width: 3px;
+  height: 3px;
+  border-radius: 999px;
+  background: currentColor;
   content: "";
-  transform: skewY(-35deg);
 }
 #${LAUNCHER_CONTAINER_ID} .${LAUNCHER_BUTTON_CLASS}:hover {
   box-shadow: 0 14px 34px rgba(17, 24, 39, 0.3);
@@ -164,9 +198,30 @@ const STYLE_CSS = `
   outline: 3px solid rgba(17, 24, 39, 0.24);
   outline-offset: 3px;
 }
-@media (max-width: 480px) {
-  #${LAUNCHER_CONTAINER_ID} .${PANEL_CLASS} {
-    border-radius: 20px;
+@media (max-width: ${COMPACT_BREAKPOINT_PX - 1}px) {
+  #${LAUNCHER_CONTAINER_ID}[data-state="open"] {
+    inset: 0;
+    width: 100vw;
+    height: 100dvh;
+    max-width: none;
+    max-height: none;
+    gap: 0;
+    transform: none !important;
+  }
+  #${LAUNCHER_CONTAINER_ID}[data-state="open"] .${PANEL_CLASS} {
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  #${LAUNCHER_CONTAINER_ID} .${PANEL_DRAG_HANDLE_CLASS} {
+    display: none;
+  }
+  #${LAUNCHER_CONTAINER_ID} .${PANEL_CLOSE_BUTTON_CLASS} {
+    top: max(16px, env(safe-area-inset-top, 0px));
+    right: max(14px, env(safe-area-inset-right, 0px));
   }
 }
 `;
@@ -190,6 +245,7 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
   let ownedStyleElement: HTMLElement | null = null;
   let ownedContainerElement: HTMLElement | null = null;
   let panelElement: HTMLElement | null = null;
+  let dragHandleElement: HTMLElement | null = null;
   let iframeElement: HTMLIFrameElement | null = null;
   let launcherButton: HTMLElement | null = null;
   let closeButton: HTMLElement | null = null;
@@ -201,9 +257,63 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
   let closeClickHandler: (() => void) | null = null;
   let iframeLoadHandler: (() => void) | null = null;
   let iframeErrorHandler: (() => void) | null = null;
+  let messageHandler: ((event: MessageEvent<unknown>) => void) | null = null;
+  let dragStartHandler: ((event: PointerEvent) => void) | null = null;
+  let dragMoveHandler: ((event: PointerEvent) => void) | null = null;
+  let dragEndHandler: ((event: PointerEvent) => void) | null = null;
+  let resizeHandler: (() => void) | null = null;
+  let hostWindow: Window | null = null;
+  let dragState: PanelDragState | null = null;
+  let panelPosition: Point | null = null;
+
+  function finishDrag(pointerId = dragState?.pointerId): void {
+    if (dragHandleElement && pointerId !== undefined && dragHandleElement.hasPointerCapture(pointerId)) {
+      dragHandleElement.releasePointerCapture(pointerId);
+    }
+
+    dragState = null;
+    ownedContainerElement?.setAttribute('data-dragging', 'false');
+  }
+
+  function stopTrackingResize(): void {
+    if (hostWindow && resizeHandler) {
+      hostWindow.removeEventListener('resize', resizeHandler);
+    }
+
+    resizeHandler = null;
+  }
+
+  function resetPanelPosition(): void {
+    finishDrag();
+    stopTrackingResize();
+    panelPosition = null;
+    ownedContainerElement?.style.removeProperty('left');
+    ownedContainerElement?.style.removeProperty('top');
+    ownedContainerElement?.style.removeProperty('right');
+    ownedContainerElement?.style.removeProperty('bottom');
+    ownedContainerElement?.style.removeProperty('transform');
+  }
+
+  function applyPanelPosition(position: Point): void {
+    if (!ownedContainerElement) return;
+
+    panelPosition = position;
+    ownedContainerElement.style.setProperty('left', '0px');
+    ownedContainerElement.style.setProperty('top', '0px');
+    ownedContainerElement.style.setProperty('right', 'auto');
+    ownedContainerElement.style.setProperty('bottom', 'auto');
+    ownedContainerElement.style.setProperty(
+      'transform',
+      `translate3d(${Math.round(position.x)}px, ${Math.round(position.y)}px, 0)`,
+    );
+  }
 
   function applyVisibility(open: boolean): void {
     isOpen = open;
+
+    if (!open) {
+      resetPanelPosition();
+    }
 
     if (panelElement) {
       panelElement.hidden = !open;
@@ -221,7 +331,7 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
     }
   }
 
-  function cleanup(): void {
+  function cleanupReadiness(): void {
     if (timeoutId !== null) {
       clock.clearTimeout(timeoutId);
       timeoutId = null;
@@ -235,6 +345,18 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
       iframeElement.removeEventListener('error', iframeErrorHandler);
     }
 
+    if (hostWindow && messageHandler) {
+      hostWindow.removeEventListener('message', messageHandler);
+    }
+
+    iframeLoadHandler = null;
+    iframeErrorHandler = null;
+    messageHandler = null;
+  }
+
+  function cleanup(): void {
+    cleanupReadiness();
+
     if (launcherButton && launcherClickHandler) {
       launcherButton.removeEventListener('click', launcherClickHandler);
     }
@@ -243,10 +365,26 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
       closeButton.removeEventListener('click', closeClickHandler);
     }
 
-    iframeLoadHandler = null;
-    iframeErrorHandler = null;
+    if (dragHandleElement && dragStartHandler) {
+      dragHandleElement.removeEventListener('pointerdown', dragStartHandler);
+    }
+
+    if (dragHandleElement && dragMoveHandler) {
+      dragHandleElement.removeEventListener('pointermove', dragMoveHandler);
+    }
+
+    if (dragHandleElement && dragEndHandler) {
+      dragHandleElement.removeEventListener('pointerup', dragEndHandler);
+      dragHandleElement.removeEventListener('pointercancel', dragEndHandler);
+    }
+
+    resetPanelPosition();
+
     launcherClickHandler = null;
     closeClickHandler = null;
+    dragStartHandler = null;
+    dragMoveHandler = null;
+    dragEndHandler = null;
   }
 
   function removeOwnedDOM(): void {
@@ -262,6 +400,7 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
     ownedContainerElement = null;
     ownedStyleElement = null;
     panelElement = null;
+    dragHandleElement = null;
     iframeElement = null;
     launcherButton = null;
     closeButton = null;
@@ -270,10 +409,11 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
   return {
     mount(doc: Document, publicKey: string, baseUrl: string, showLauncher: boolean, callbacks: WidgetDriverCallbacks): void {
       hostDoc = doc;
+      hostWindow = doc.defaultView;
       settled = false;
 
       // Foreign ID collision: fail closed rather than hanging
-      if (!doc.head || !doc.body) {
+      if (!doc.head || !doc.body || !hostWindow) {
         throw new Error('Document missing head or body');
       }
 
@@ -300,9 +440,15 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
       panelElement.setAttribute('role', 'dialog');
       panelElement.setAttribute('aria-label', PANEL_LABEL);
 
+      dragHandleElement = doc.createElement('div');
+      dragHandleElement.className = PANEL_DRAG_HANDLE_CLASS;
+      dragHandleElement.setAttribute('aria-hidden', 'true');
+
       iframeElement = doc.createElement('iframe') as HTMLIFrameElement;
       iframeElement.className = IFRAME_CLASS;
-      iframeElement.setAttribute('src', buildWidgetIframeUrl(publicKey, baseUrl));
+      const iframeUrl = buildWidgetIframeUrl(publicKey, baseUrl);
+      const expectedOrigin = new URL(iframeUrl).origin;
+      iframeElement.setAttribute('src', iframeUrl);
       iframeElement.setAttribute('title', IFRAME_TITLE);
 
       closeButton = doc.createElement('button');
@@ -311,6 +457,7 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
       closeButton.setAttribute('type', 'button');
       closeButton.setAttribute('aria-label', CLOSE_LABEL);
 
+      panelElement.appendChild(dragHandleElement);
       panelElement.appendChild(closeButton);
       panelElement.appendChild(iframeElement);
       ownedContainerElement.appendChild(panelElement);
@@ -337,48 +484,120 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
 
       closeButton.addEventListener('click', closeClickHandler);
 
+      resizeHandler = null;
+      dragStartHandler = (event) => {
+        if (!panelElement || !hostWindow || hostWindow.innerWidth < COMPACT_BREAKPOINT_PX) return;
+        if (event.pointerType === 'mouse' && event.button !== 0) return;
+
+        const bounds = panelElement.getBoundingClientRect();
+        dragState = {
+          pointerId: event.pointerId,
+          startX: event.clientX,
+          startY: event.clientY,
+          originX: panelPosition?.x ?? bounds.left,
+          originY: panelPosition?.y ?? bounds.top,
+          width: bounds.width,
+          height: bounds.height,
+          dragging: false,
+        };
+        dragHandleElement?.setPointerCapture(event.pointerId);
+        ownedContainerElement?.setAttribute('data-dragging', 'true');
+        event.preventDefault();
+      };
+
+      dragMoveHandler = (event) => {
+        const currentDrag = dragState;
+        if (!currentDrag || currentDrag.pointerId !== event.pointerId || !hostWindow) return;
+
+        const deltaX = event.clientX - currentDrag.startX;
+        const deltaY = event.clientY - currentDrag.startY;
+        if (!currentDrag.dragging && Math.hypot(deltaX, deltaY) < DRAG_THRESHOLD_PX) return;
+
+        currentDrag.dragging = true;
+        applyPanelPosition({
+          x: clamp(currentDrag.originX + deltaX, 0, Math.max(0, hostWindow.innerWidth - currentDrag.width)),
+          y: clamp(currentDrag.originY + deltaY, 0, Math.max(0, hostWindow.innerHeight - currentDrag.height)),
+        });
+
+        if (!resizeHandler) {
+          resizeHandler = () => {
+            if (!panelPosition || !panelElement || !hostWindow) return;
+            const bounds = panelElement.getBoundingClientRect();
+            applyPanelPosition({
+              x: clamp(panelPosition.x, 0, Math.max(0, hostWindow.innerWidth - bounds.width)),
+              y: clamp(panelPosition.y, 0, Math.max(0, hostWindow.innerHeight - bounds.height)),
+            });
+          };
+          hostWindow.addEventListener('resize', resizeHandler);
+        }
+
+        event.preventDefault();
+      };
+
+      dragEndHandler = (event) => {
+        if (dragState?.pointerId !== event.pointerId) return;
+        finishDrag(event.pointerId);
+        event.preventDefault();
+      };
+
+      dragHandleElement.addEventListener('pointerdown', dragStartHandler);
+      dragHandleElement.addEventListener('pointermove', dragMoveHandler);
+      dragHandleElement.addEventListener('pointerup', dragEndHandler);
+      dragHandleElement.addEventListener('pointercancel', dragEndHandler);
+
       applyVisibility(false);
+
+      messageHandler = (event) => {
+        if (settled || event.source !== iframeElement?.contentWindow) return;
+
+        if (event.origin !== expectedOrigin) {
+          settleWithError('ORIGIN_MISMATCH');
+          return;
+        }
+
+        if (isPandaChatWidgetShellReady(event.data)) {
+          settled = true;
+          cleanupReadiness();
+          callbacks.onReady();
+          return;
+        }
+
+        if (isPandaChatWidgetProtocolMessage(event.data)) {
+          settleWithError('PROTOCOL_MISMATCH');
+        }
+      };
+
+      const settleWithError = (code: Parameters<WidgetDriverCallbacks['onError']>[0]) => {
+        if (settled) return;
+
+        settled = true;
+        cleanup();
+        removeOwnedDOM();
+        callbacks.onError(code);
+      };
 
       iframeLoadHandler = () => {
         if (settled) return;
 
-        settled = true;
-
-        if (timeoutId !== null) {
-          clock.clearTimeout(timeoutId);
-          timeoutId = null;
-        }
-
-        callbacks.onReady();
+        iframeElement?.contentWindow?.postMessage(createPandaChatWidgetHandshake(), expectedOrigin);
       };
 
       iframeErrorHandler = () => {
         if (settled) return;
 
-        settled = true;
-
-        if (timeoutId !== null) {
-          clock.clearTimeout(timeoutId);
-          timeoutId = null;
-        }
-
-        cleanup();
-        removeOwnedDOM();
-        callbacks.onError();
+        settleWithError('IFRAME_LOAD_FAILED');
       };
 
+      hostWindow.addEventListener('message', messageHandler);
       iframeElement.addEventListener('load', iframeLoadHandler);
       iframeElement.addEventListener('error', iframeErrorHandler);
 
       timeoutId = clock.setTimeout(() => {
         if (settled) return;
 
-        settled = true;
         timeoutId = null;
-        cleanup();
-        removeOwnedDOM();
-        callbacks.onError();
-      }, LOAD_TIMEOUT_MS);
+        settleWithError('HANDSHAKE_TIMEOUT');
+      }, HANDSHAKE_TIMEOUT_MS);
 
       doc.body.appendChild(ownedContainerElement);
     },
@@ -391,6 +610,7 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
       cleanup();
       removeOwnedDOM();
       hostDoc = null;
+      hostWindow = null;
     },
   };
 }

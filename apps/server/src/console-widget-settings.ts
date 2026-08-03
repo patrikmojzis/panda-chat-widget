@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { sql, type Insertable, type Updateable } from 'kysely';
+import type { Insertable, Updateable } from 'kysely';
 
 import {
   requireAuthenticatedApi,
@@ -8,7 +8,7 @@ import {
   type AuthErrorResponse,
   type CsrfErrorResponse,
 } from './auth-guard.ts';
-import type { DatabaseClient, DatabaseSchema, PandaDeliveryIntentStatus } from './db.ts';
+import type { DatabaseClient, DatabaseSchema } from './db.ts';
 import { normalizeAllowedDomainInput, type AllowedDomainInputInvalidReason } from './origin-domain.ts';
 import {
   toWidgetBootstrapConfig,
@@ -38,38 +38,9 @@ export type ConsoleAllowedDomain = {
   createdAt: string;
 };
 
-export type ConsoleWidgetConnectionStatus = 'not_configured' | 'configured_placeholder';
-
-export type ConsoleWidgetLocalDelivery = {
-  queuedIntentCount: number;
-  lastQueuedAt: string | null;
-  claimedIntentCount: number;
-  lastClaimedAt: string | null;
-  appliedLocalReplyCount: number;
-  lastAppliedLocalReplyAt: string | null;
-  nextLocalReplyCandidate: ConsoleWidgetNextLocalReplyCandidate | null;
-};
-
-export type ConsoleWidgetNextLocalReplyCandidate = {
-  id: string;
-  status: PandaDeliveryIntentStatus;
-  conversationId: string;
-  visitorMessageId: string;
-  clientMessageId: string;
-  createdAt: string;
-  claimedAt: string | null;
-};
-
-export type ConsoleWidgetConnection = {
-  status: ConsoleWidgetConnectionStatus;
-  routeHandle: string | null;
-  localDelivery: ConsoleWidgetLocalDelivery;
-};
-
 export type ConsoleWidgetSettingsResponse = {
   widget: ConsoleSettingsWidget;
   config: WidgetBootstrapConfig;
-  connection: ConsoleWidgetConnection;
   install: {
     snippetAvailable: boolean;
     snippet: string | null;
@@ -115,6 +86,12 @@ type DomainCreateRoute = {
   Reply: ConsoleAllowedDomainResponse | ConsoleAllowedDomainErrorResponse;
 };
 
+type DomainUpdateRoute = {
+  Params: DomainRouteParams;
+  Body: unknown;
+  Reply: ConsoleAllowedDomainResponse | ConsoleAllowedDomainErrorResponse;
+};
+
 type DomainDeleteRoute = {
   Params: DomainRouteParams;
   Reply: ConsoleAllowedDomainErrorResponse | null;
@@ -153,6 +130,7 @@ type InvalidWidgetSettingsRequestReason =
   | 'invalid_body'
   | 'unknown_field'
   | 'missing_update'
+  | 'invalid_enabled'
   | 'missing_name'
   | 'invalid_name'
   | 'missing_display_name'
@@ -166,9 +144,7 @@ type InvalidWidgetSettingsRequestReason =
   | 'invalid_welcome_subtitle'
   | 'invalid_theme_color_mode'
   | 'invalid_theme_accent'
-  | 'invalid_theme_radius'
-  | 'missing_route_handle'
-  | 'invalid_route_handle';
+  | 'invalid_theme_radius';
 
 type InvalidDomainRequestReason =
   | 'missing_site_id'
@@ -177,6 +153,10 @@ type InvalidDomainRequestReason =
   | 'invalid_widget_id'
   | 'missing_domain_id'
   | 'invalid_domain_id'
+  | 'invalid_body'
+  | 'unknown_field'
+  | 'missing_update'
+  | 'invalid_enabled'
   | AllowedDomainInputInvalidReason;
 
 type IdReadResult =
@@ -226,7 +206,6 @@ type WidgetSettingsRow = WidgetBootstrapConfigRow & {
   id: string;
   site_id: string;
   public_key: string;
-  panda_route_handle?: string | null;
   name: string;
   enabled: boolean;
   created_at: Date | string;
@@ -241,30 +220,12 @@ type AllowedDomainRow = {
   created_at: Date | string;
 };
 
-type LocalDeliveryStatusRow = {
-  queued_intent_count: string | number | bigint;
-  last_queued_at: Date | string | null;
-  claimed_intent_count: string | number | bigint;
-  last_claimed_at: Date | string | null;
-};
-
-type AppliedLocalReplyStatusRow = {
-  applied_local_reply_count: string | number | bigint;
-  last_applied_local_reply_at: Date | string | null;
-};
-
-type LocalReplyCandidateRow = {
-  id: string;
-  status: PandaDeliveryIntentStatus;
-  conversation_id: string;
-  visitor_message_id: string;
-  client_message_id: string;
-  created_at: Date | string;
-  claimed_at: Date | string | null;
-};
-
 type DomainCreateBody = {
   domain?: unknown;
+};
+
+type DomainUpdateBody = {
+  enabled?: unknown;
 };
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -273,15 +234,13 @@ const DISPLAY_NAME_MAX_LENGTH = 100;
 const LAUNCHER_LABEL_MAX_LENGTH = 100;
 const WELCOME_TITLE_MAX_LENGTH = 120;
 const WELCOME_SUBTITLE_MAX_LENGTH = 240;
-const ROUTE_HANDLE_MAX_LENGTH = 200;
 
-const SETTINGS_TOP_LEVEL_KEYS = new Set(['name', 'config', 'connection']);
+const SETTINGS_TOP_LEVEL_KEYS = new Set(['name', 'enabled', 'config']);
 const CONFIG_SECTION_KEYS = new Set(['assistant', 'launcher', 'welcome', 'theme']);
 const ASSISTANT_KEYS = new Set(['displayName']);
 const LAUNCHER_KEYS = new Set(['label', 'icon']);
 const WELCOME_KEYS = new Set(['title', 'subtitle']);
 const THEME_KEYS = new Set(['colorMode', 'accent', 'radius']);
-const CONNECTION_KEYS = new Set(['routeHandle']);
 
 export function registerConsoleWidgetSettingsRoutes(
   app: FastifyInstance,
@@ -421,6 +380,40 @@ export function registerConsoleWidgetSettingsRoutes(
     return reply.status(201).send({ domain });
   });
 
+  app.patch<DomainUpdateRoute>('/api/console/sites/:siteId/widgets/:widgetId/domains/:domainId', async (request, reply) => {
+    setNoStore(reply);
+    const auth = await requireAuthenticatedApi(options.database, request, reply);
+    if (!auth) return;
+    if (!(await requireUnsafeRequestCsrf(request, reply))) return;
+
+    const ids = readDomainRouteIds(request.params);
+    if (ids.status === 'invalid') {
+      return reply.status(400).send({ error: 'invalid_domain_request', reason: ids.reason });
+    }
+
+    const enabled = parseDomainUpdateBody(request.body);
+    if (enabled.status === 'invalid') {
+      return reply.status(400).send({ error: 'invalid_domain_request', reason: enabled.reason });
+    }
+
+    const widget = await findOwnedWidgetSettingsRow(options.database, {
+      workspaceId: auth.workspace.id,
+      siteId: ids.siteId,
+      widgetId: ids.widgetId,
+    });
+    if (!widget) return reply.status(404).send({ error: 'widget_not_found' });
+
+    const domain = await updateConsoleAllowedDomain(options.database, {
+      widgetId: widget.id,
+      domainId: ids.domainId,
+      enabled: enabled.enabled,
+    });
+
+    return domain
+      ? reply.send({ domain })
+      : reply.status(404).send({ error: 'domain_not_found' });
+  });
+
   app.delete<DomainDeleteRoute>('/api/console/sites/:siteId/widgets/:widgetId/domains/:domainId', async (request, reply) => {
     setNoStore(reply);
     const auth = await requireAuthenticatedApi(options.database, request, reply);
@@ -554,6 +547,21 @@ export async function deleteConsoleAllowedDomain(
   return Boolean(deleted);
 }
 
+export async function updateConsoleAllowedDomain(
+  database: DatabaseClient,
+  input: { widgetId: string; domainId: string; enabled: boolean },
+): Promise<ConsoleAllowedDomain | null> {
+  const row = (await database
+    .updateTable('allowed_domains')
+    .set({ enabled: input.enabled })
+    .where('id', '=', input.domainId)
+    .where('widget_id', '=', input.widgetId)
+    .returning(['id', 'widget_id', 'domain', 'enabled', 'created_at'])
+    .executeTakeFirst()) as AllowedDomainRow | undefined;
+
+  return row ? toConsoleAllowedDomain(row) : null;
+}
+
 export function createInstallSnippet(publicKey: string): string {
   return `<script src="/vendor/panda-chat-widget-loader.js" data-public-key="${escapeHtmlAttribute(publicKey)}" async></script>`;
 }
@@ -644,6 +652,20 @@ function parseDomainCreateBody(body: unknown): DomainCreateParseResult {
     : { status: 'invalid', reason: domain.reason };
 }
 
+function parseDomainUpdateBody(body: unknown):
+  | { status: 'valid'; enabled: boolean }
+  | { status: 'invalid'; reason: InvalidDomainRequestReason } {
+  if (!isRecord(body)) return { status: 'invalid', reason: 'invalid_body' };
+  if (Object.keys(body).some((key) => key !== 'enabled')) {
+    return { status: 'invalid', reason: 'unknown_field' };
+  }
+  if (!('enabled' in body)) return { status: 'invalid', reason: 'missing_update' };
+  if (typeof (body as DomainUpdateBody).enabled !== 'boolean') {
+    return { status: 'invalid', reason: 'invalid_enabled' };
+  }
+  return { status: 'valid', enabled: (body as { enabled: boolean }).enabled };
+}
+
 function parseWidgetSettingsPatch(body: unknown): SettingsPatchParseResult {
   if (!isRecord(body)) {
     return { status: 'invalid', reason: 'invalid_body' };
@@ -667,6 +689,14 @@ function parseWidgetSettingsPatch(body: unknown): SettingsPatchParseResult {
     hasUpdate = true;
   }
 
+  if ('enabled' in body) {
+    if (typeof body.enabled !== 'boolean') {
+      return { status: 'invalid', reason: 'invalid_enabled' };
+    }
+    updates.enabled = body.enabled;
+    hasUpdate = true;
+  }
+
   if ('config' in body) {
     if (!isRecord(body.config)) {
       return { status: 'invalid', reason: 'invalid_body' };
@@ -684,21 +714,6 @@ function parseWidgetSettingsPatch(body: unknown): SettingsPatchParseResult {
 
     Object.assign(updates, configUpdates.updates);
     hasUpdate = hasUpdate || configUpdates.hasUpdate;
-  }
-
-  if ('connection' in body) {
-    if (!isRecord(body.connection) || hasUnknownKeys(body.connection, CONNECTION_KEYS)) {
-      return { status: 'invalid', reason: isRecord(body.connection) ? 'unknown_field' : 'invalid_body' };
-    }
-
-    const connectionUpdates = readConnectionUpdates(body.connection);
-
-    if (connectionUpdates.status === 'invalid') {
-      return connectionUpdates;
-    }
-
-    Object.assign(updates, connectionUpdates.updates);
-    hasUpdate = hasUpdate || connectionUpdates.hasUpdate;
   }
 
   if (!hasUpdate) {
@@ -849,63 +864,6 @@ function readConfigUpdates(config: Record<string, unknown>):
 }
 
 
-function readConnectionUpdates(connection: Record<string, unknown>):
-  | {
-      status: 'valid';
-      updates: Updateable<DatabaseSchema['widgets']>;
-      hasUpdate: boolean;
-    }
-  | {
-      status: 'invalid';
-      reason: InvalidWidgetSettingsRequestReason;
-    } {
-  const updates: Updateable<DatabaseSchema['widgets']> = {};
-
-  if (!('routeHandle' in connection)) {
-    return { status: 'valid', updates, hasUpdate: false };
-  }
-
-  const routeHandle = readRouteHandleField(connection.routeHandle);
-
-  if (routeHandle.status === 'invalid') {
-    return { status: 'invalid', reason: routeHandle.reason };
-  }
-
-  updates.panda_route_handle = routeHandle.value;
-
-  return { status: 'valid', updates, hasUpdate: true };
-}
-
-function readRouteHandleField(value: unknown):
-  | {
-      status: 'valid';
-      value: string | null;
-    }
-  | {
-      status: 'invalid';
-      reason: InvalidWidgetSettingsRequestReason;
-    } {
-  if (value === null) {
-    return { status: 'valid', value: null };
-  }
-
-  if (typeof value !== 'string') {
-    return { status: 'invalid', reason: 'invalid_route_handle' };
-  }
-
-  const routeHandle = value.trim();
-
-  if (!routeHandle) {
-    return { status: 'invalid', reason: 'missing_route_handle' };
-  }
-
-  if (routeHandle.length > ROUTE_HANDLE_MAX_LENGTH || /[<>]/.test(routeHandle)) {
-    return { status: 'invalid', reason: 'invalid_route_handle' };
-  }
-
-  return { status: 'valid', value: routeHandle };
-}
-
 function readPlainTextField(
   value: unknown,
   maxLength: number,
@@ -952,7 +910,6 @@ async function findOwnedWidgetSettingsRow(
       'widgets.id as id',
       'widgets.site_id as site_id',
       'widgets.public_key as public_key',
-      'widgets.panda_route_handle as panda_route_handle',
       'widgets.name as name',
       'widgets.assistant_display_name as assistant_display_name',
       'widgets.launcher_label as launcher_label',
@@ -986,181 +943,14 @@ async function toConsoleWidgetSettingsResponse(
     .where('enabled', '=', true)
     .limit(1)
     .executeTakeFirst());
-  const localDelivery = await readConsoleWidgetLocalDelivery(database, row.id);
-
   return {
     widget: toConsoleSettingsWidget(row),
     config: toWidgetBootstrapConfig(row),
-    connection: toConsoleWidgetConnection(row, localDelivery),
     install: {
       snippetAvailable: hasEnabledDomain,
       snippet: hasEnabledDomain ? createInstallSnippet(row.public_key) : null,
     },
   };
-}
-
-async function readConsoleWidgetLocalDelivery(
-  database: DatabaseClient,
-  widgetId: string,
-): Promise<ConsoleWidgetLocalDelivery> {
-  const row = (await database
-    .selectFrom('panda_delivery_intents')
-    .select((eb) => [
-      eb.fn.count<string | number | bigint>('id').filterWhere('status', '=', 'queued').as('queued_intent_count'),
-      eb.fn.max<Date | string | null>('created_at').filterWhere('status', '=', 'queued').as('last_queued_at'),
-      eb.fn.count<string | number | bigint>('id').filterWhere('status', '=', 'claimed').as('claimed_intent_count'),
-      eb.fn.max<Date | string | null>('claimed_at').filterWhere('status', '=', 'claimed').as('last_claimed_at'),
-    ])
-    .where('widget_id', '=', widgetId)
-    .executeTakeFirst()) as LocalDeliveryStatusRow | undefined;
-  const [appliedLocalReplies, nextLocalReplyCandidate] = await Promise.all([
-    readConsoleWidgetAppliedLocalReplies(database, widgetId),
-    readConsoleWidgetNextLocalReplyCandidate(database, widgetId),
-  ]);
-
-  return {
-    queuedIntentCount: toCountNumber(row?.queued_intent_count),
-    lastQueuedAt: row?.last_queued_at ? toIsoString(row.last_queued_at) : null,
-    claimedIntentCount: toCountNumber(row?.claimed_intent_count),
-    lastClaimedAt: row?.last_claimed_at ? toIsoString(row.last_claimed_at) : null,
-    ...appliedLocalReplies,
-    nextLocalReplyCandidate,
-  };
-}
-
-async function readConsoleWidgetAppliedLocalReplies(
-  database: DatabaseClient,
-  widgetId: string,
-): Promise<Pick<ConsoleWidgetLocalDelivery, 'appliedLocalReplyCount' | 'lastAppliedLocalReplyAt'>> {
-  const row = (await database
-    .selectFrom('panda_delivery_intents')
-    .innerJoin('conversations', (join) =>
-      join
-        .onRef('conversations.id', '=', 'panda_delivery_intents.conversation_id')
-        .onRef('conversations.widget_id', '=', 'panda_delivery_intents.widget_id'),
-    )
-    .innerJoin('messages', (join) =>
-      join.onRef('messages.conversation_id', '=', 'panda_delivery_intents.conversation_id'),
-    )
-    .select((eb) => [
-      eb.fn.count<string | number | bigint>('messages.id').as('applied_local_reply_count'),
-      eb.fn.max<Date | string | null>('messages.created_at').as('last_applied_local_reply_at'),
-    ])
-    .where('panda_delivery_intents.widget_id', '=', widgetId)
-    .where('messages.sender', '=', 'agent')
-    .where('messages.client_message_id', '=', sql<string>`'local-panda-reply-v1:' || panda_delivery_intents.id::text`)
-    .executeTakeFirst()) as AppliedLocalReplyStatusRow | undefined;
-
-  return {
-    appliedLocalReplyCount: toCountNumber(row?.applied_local_reply_count),
-    lastAppliedLocalReplyAt: row?.last_applied_local_reply_at ? toIsoString(row.last_applied_local_reply_at) : null,
-  };
-}
-
-async function readConsoleWidgetNextLocalReplyCandidate(
-  database: DatabaseClient,
-  widgetId: string,
-): Promise<ConsoleWidgetNextLocalReplyCandidate | null> {
-  const claimedUnapplied = await readConsoleWidgetOldestClaimedUnappliedIntent(database, widgetId);
-
-  return claimedUnapplied ?? readConsoleWidgetOldestQueuedIntent(database, widgetId);
-}
-
-async function readConsoleWidgetOldestClaimedUnappliedIntent(
-  database: DatabaseClient,
-  widgetId: string,
-): Promise<ConsoleWidgetNextLocalReplyCandidate | null> {
-  const row = (await database
-    .selectFrom('panda_delivery_intents')
-    .innerJoin('conversations', (join) =>
-      join
-        .onRef('conversations.id', '=', 'panda_delivery_intents.conversation_id')
-        .onRef('conversations.widget_id', '=', 'panda_delivery_intents.widget_id'),
-    )
-    .select([
-      'panda_delivery_intents.id as id',
-      'panda_delivery_intents.status as status',
-      'conversations.id as conversation_id',
-      'panda_delivery_intents.visitor_message_id as visitor_message_id',
-      'panda_delivery_intents.client_message_id as client_message_id',
-      'panda_delivery_intents.created_at as created_at',
-      'panda_delivery_intents.claimed_at as claimed_at',
-    ])
-    .where('panda_delivery_intents.widget_id', '=', widgetId)
-    .where('panda_delivery_intents.status', '=', 'claimed')
-    .where('panda_delivery_intents.claimed_at', 'is not', null)
-    .where((eb) =>
-      eb.not(
-        eb.exists(
-          eb
-            .selectFrom('messages')
-            .select('messages.id')
-            .whereRef('messages.conversation_id', '=', 'panda_delivery_intents.conversation_id')
-            .where('messages.sender', '=', 'agent')
-            .where('messages.client_message_id', '=', sql<string>`'local-panda-reply-v1:' || panda_delivery_intents.id::text`),
-        ),
-      ),
-    )
-    .orderBy('panda_delivery_intents.claimed_at', 'asc')
-    .orderBy('panda_delivery_intents.created_at', 'asc')
-    .orderBy('panda_delivery_intents.id', 'asc')
-    .limit(1)
-    .executeTakeFirst()) as LocalReplyCandidateRow | undefined;
-
-  return row ? toConsoleWidgetNextLocalReplyCandidate(row) : null;
-}
-
-async function readConsoleWidgetOldestQueuedIntent(
-  database: DatabaseClient,
-  widgetId: string,
-): Promise<ConsoleWidgetNextLocalReplyCandidate | null> {
-  const row = (await database
-    .selectFrom('panda_delivery_intents')
-    .innerJoin('conversations', (join) =>
-      join
-        .onRef('conversations.id', '=', 'panda_delivery_intents.conversation_id')
-        .onRef('conversations.widget_id', '=', 'panda_delivery_intents.widget_id'),
-    )
-    .select([
-      'panda_delivery_intents.id as id',
-      'panda_delivery_intents.status as status',
-      'conversations.id as conversation_id',
-      'panda_delivery_intents.visitor_message_id as visitor_message_id',
-      'panda_delivery_intents.client_message_id as client_message_id',
-      'panda_delivery_intents.created_at as created_at',
-      'panda_delivery_intents.claimed_at as claimed_at',
-    ])
-    .where('panda_delivery_intents.widget_id', '=', widgetId)
-    .where('panda_delivery_intents.status', '=', 'queued')
-    .orderBy('panda_delivery_intents.created_at', 'asc')
-    .orderBy('panda_delivery_intents.id', 'asc')
-    .limit(1)
-    .executeTakeFirst()) as LocalReplyCandidateRow | undefined;
-
-  return row ? toConsoleWidgetNextLocalReplyCandidate(row) : null;
-}
-
-function toConsoleWidgetNextLocalReplyCandidate(row: LocalReplyCandidateRow): ConsoleWidgetNextLocalReplyCandidate {
-  return {
-    id: row.id,
-    status: row.status,
-    conversationId: row.conversation_id,
-    visitorMessageId: row.visitor_message_id,
-    clientMessageId: row.client_message_id,
-    createdAt: toIsoString(row.created_at),
-    claimedAt: row.claimed_at ? toIsoString(row.claimed_at) : null,
-  };
-}
-
-function toConsoleWidgetConnection(
-  row: WidgetSettingsRow,
-  localDelivery: ConsoleWidgetLocalDelivery,
-): ConsoleWidgetConnection {
-  const routeHandle = typeof row.panda_route_handle === 'string' ? row.panda_route_handle.trim() : '';
-
-  return routeHandle
-    ? { status: 'configured_placeholder', routeHandle, localDelivery }
-    : { status: 'not_configured', routeHandle: null, localDelivery };
 }
 
 function toConsoleSettingsWidget(row: WidgetSettingsRow): ConsoleSettingsWidget {
@@ -1198,21 +988,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function toCountNumber(value: string | number | bigint | null | undefined): number {
-  if (typeof value === 'bigint') {
-    return Number(value);
-  }
-
-  if (typeof value === 'number') {
-    return value;
-  }
-
-  if (typeof value === 'string') {
-    return Number(value);
-  }
-
-  return 0;
-}
 
 function toIsoString(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();

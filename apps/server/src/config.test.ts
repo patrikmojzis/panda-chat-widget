@@ -15,6 +15,9 @@ test('loadConfig uses local server defaults', () => {
     },
     logger: true,
     auth: { secureCookies: false },
+    pandaGateway: { credentialsMasterKey: null, publicAppOrigin: null },
+    publicWriteRateLimit: { maxRequests: 60, windowMs: 60_000 },
+    trustProxy: false,
   });
 });
 
@@ -26,6 +29,9 @@ test('loadConfig parses server environment overrides', () => {
     },
     logger: false,
     auth: { secureCookies: false },
+    pandaGateway: { credentialsMasterKey: null, publicAppOrigin: null },
+    publicWriteRateLimit: { maxRequests: 60, windowMs: 60_000 },
+    trustProxy: false,
   });
 });
 
@@ -37,6 +43,9 @@ test('loadConfig trims HOST and PORT values', () => {
     },
     logger: true,
     auth: { secureCookies: false },
+    pandaGateway: { credentialsMasterKey: null, publicAppOrigin: null },
+    publicWriteRateLimit: { maxRequests: 60, windowMs: 60_000 },
+    trustProxy: false,
   });
 });
 
@@ -70,10 +79,61 @@ test('loadConfig rejects invalid AUTH_COOKIE_SECURE values', () => {
   );
 });
 
+test('loadConfig parses platform Panda Gateway encryption and public origin settings', () => {
+  const encodedKey = Buffer.alloc(32, 7).toString('base64url');
+  const config = loadConfig(env({
+    PANDA_GATEWAY_CREDENTIALS_MASTER_KEY: encodedKey,
+    PUBLIC_APP_ORIGIN: ' https://chat.example.com ',
+  }));
+  assert.deepEqual(config.pandaGateway.credentialsMasterKey, Buffer.alloc(32, 7));
+  assert.equal(config.pandaGateway.publicAppOrigin, 'https://chat.example.com');
+  assert.equal(loadConfig(env({ DOMAIN: 'chat.example.com' })).pandaGateway.publicAppOrigin, 'https://chat.example.com');
+  assert.throws(
+    () => loadConfig(env({ PANDA_GATEWAY_CREDENTIALS_MASTER_KEY: 'too-short' })),
+    /Invalid PANDA_GATEWAY_CREDENTIALS_MASTER_KEY/,
+  );
+  assert.throws(
+    () => loadConfig(env({ PUBLIC_APP_ORIGIN: 'https:\/\/example.com\/path' })),
+    /Invalid PUBLIC_APP_ORIGIN/,
+  );
+  assert.throws(
+    () => loadConfig(env({ NODE_ENV: 'production', PUBLIC_APP_ORIGIN: 'http://chat.example.com' })),
+    /Invalid PUBLIC_APP_ORIGIN/,
+  );
+});
+
 test('loadConfig rejects invalid SERVER_LOGGER values', () => {
   assert.throws(
     () => loadConfig(env({ SERVER_LOGGER: 'sometimes' })),
     /Invalid SERVER_LOGGER: expected true, false, 1, or 0/,
+  );
+});
+
+test('loadConfig parses public write rate limits and trusted proxy handling', () => {
+  const config = loadConfig(env({
+    PUBLIC_WRITE_RATE_LIMIT_MAX: '120',
+    PUBLIC_WRITE_RATE_LIMIT_WINDOW_MS: '30000',
+    TRUST_PROXY: 'true',
+  }));
+
+  assert.deepEqual(config.publicWriteRateLimit, { maxRequests: 120, windowMs: 30_000 });
+  assert.equal(config.trustProxy, true);
+});
+
+test('loadConfig rejects invalid public write rate limits and TRUST_PROXY', () => {
+  for (const [name, value] of [
+    ['PUBLIC_WRITE_RATE_LIMIT_MAX', '0'],
+    ['PUBLIC_WRITE_RATE_LIMIT_WINDOW_MS', '1.5'],
+  ] as const) {
+    assert.throws(
+      () => loadConfig(env({ [name]: value })),
+      new RegExp(`Invalid ${name}: expected a positive integer`),
+    );
+  }
+
+  assert.throws(
+    () => loadConfig(env({ TRUST_PROXY: 'maybe' })),
+    /Invalid TRUST_PROXY: expected true, false, 1, or 0/,
   );
 });
 

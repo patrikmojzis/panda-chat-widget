@@ -60,7 +60,7 @@
     <main>
       <h1>Panda Chat Widget ESM demo</h1>
       <p>This page uses the side-effect-free ESM factory to control the widget lifecycle.</p>
-      <p>Uses temporary iframe-load readiness (S1). S2 replaces the readiness adapter with validated handshake + shell-ready.</p>
+      <p>Initialization uses a versioned exact-origin handshake and resolves only after the iframe shell is ready.</p>
 
       <div>
         <button id="btn-init">Init</button>

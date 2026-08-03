@@ -113,11 +113,12 @@ export function registerConversationRoutes(app: FastifyInstance, options: Conver
     const rateLimit = await options.publicWriteRateLimit({
       route: 'conversation_create',
       publicKey: widgetLookup.widget.publicKey,
+      clientAddress: request.ip,
       visitorSessionId: visitorSession.visitorSessionId,
     });
 
     if (!rateLimit.allowed) {
-      return reply.status(429).send(toRateLimitErrorResponse(rateLimit));
+      return reply.header('retry-after', String(rateLimit.retryAfterSeconds)).status(429).send(toRateLimitErrorResponse(rateLimit));
     }
 
     const conversation = await getOrCreateDefaultConversation(options.database, {

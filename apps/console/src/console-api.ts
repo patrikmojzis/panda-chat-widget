@@ -71,36 +71,9 @@ export type ConsoleWidgetInstall = {
   snippet: string | null;
 };
 
-export type ConsoleWidgetLocalDelivery = {
-  queuedIntentCount: number;
-  lastQueuedAt: string | null;
-  claimedIntentCount: number;
-  lastClaimedAt: string | null;
-  appliedLocalReplyCount: number;
-  lastAppliedLocalReplyAt: string | null;
-  nextLocalReplyCandidate: ConsoleWidgetNextLocalReplyCandidate | null;
-};
-
-export type ConsoleWidgetNextLocalReplyCandidate = {
-  id: string;
-  status: 'queued' | 'claimed';
-  conversationId: string;
-  visitorMessageId: string;
-  clientMessageId: string;
-  createdAt: string;
-  claimedAt: string | null;
-};
-
-export type ConsoleWidgetConnection = {
-  status: 'not_configured' | 'configured_placeholder';
-  routeHandle: string | null;
-  localDelivery: ConsoleWidgetLocalDelivery;
-};
-
 export type ConsoleWidgetSettings = {
   widget: ConsoleWidget;
   config: WidgetBootstrapConfig;
-  connection: ConsoleWidgetConnection;
   install: ConsoleWidgetInstall;
 };
 
@@ -120,8 +93,14 @@ export type CreateWidgetInput = {
   name: string;
 };
 
+export type UpdateSiteInput = {
+  name?: string;
+  enabled?: boolean;
+};
+
 export type UpdateWidgetSettingsInput = {
   name?: string;
+  enabled?: boolean;
   config?: {
     assistant?: {
       displayName?: string;
@@ -140,9 +119,37 @@ export type UpdateWidgetSettingsInput = {
       radius?: 'md';
     };
   };
-  connection?: {
-    routeHandle?: string | null;
+};
+
+export type PandaWidgetConnection = {
+  status: 'not_configured' | 'configured';
+  platformConfigured: boolean;
+  gatewayBaseUrl: string | null;
+  eventType: string | null;
+  clientId: string | null;
+  secretConfigured: boolean;
+  replyTokenConfigured: boolean;
+  replyApiUrl: string | null;
+  revision: number | null;
+  lastTestStatus: 'success' | 'failed' | null;
+  lastTestedAt: string | null;
+  lastTestErrorCode: string | null;
+  delivery: {
+    queued: number;
+    claimed: number;
+    sent: number;
+    replied: number;
+    failed: number;
+    latestFailure: { errorCode: string | null; httpStatus: number | null; failedAt: string | null } | null;
   };
+  replyToken?: string | null;
+};
+
+export type SavePandaWidgetConnectionInput = {
+  gatewayBaseUrl: string;
+  eventType: string;
+  clientId: string;
+  clientSecret?: string;
 };
 
 export type CreateDomainInput = {
@@ -161,7 +168,7 @@ export class ApiError extends Error {
 
 type ApiRequestOptions = {
   body?: unknown;
-  method?: 'DELETE' | 'GET' | 'PATCH' | 'POST';
+  method?: 'DELETE' | 'GET' | 'PATCH' | 'POST' | 'PUT';
 };
 
 type SiteListResponse = {
@@ -228,6 +235,19 @@ export async function createSite(input: CreateSiteInput): Promise<ConsoleSite> {
   return response.site;
 }
 
+export async function updateSite(siteId: string, input: UpdateSiteInput): Promise<ConsoleSite> {
+  const response = await apiRequest<SiteResponse>(`/api/console/sites/${encodeURIComponent(siteId)}`, {
+    method: 'PATCH',
+    body: input,
+  });
+
+  return response.site;
+}
+
+export function deleteSite(siteId: string): Promise<void> {
+  return apiRequest(`/api/console/sites/${encodeURIComponent(siteId)}`, { method: 'DELETE' });
+}
+
 export async function listWidgets(siteId: string): Promise<ConsoleWidget[]> {
   const response = await apiRequest<WidgetListResponse>(`/api/console/sites/${encodeURIComponent(siteId)}/widgets`);
 
@@ -241,6 +261,13 @@ export async function createWidget(siteId: string, input: CreateWidgetInput): Pr
   });
 
   return response.widget;
+}
+
+export function deleteWidget(siteId: string, widgetId: string): Promise<void> {
+  return apiRequest(
+    `/api/console/sites/${encodeURIComponent(siteId)}/widgets/${encodeURIComponent(widgetId)}`,
+    { method: 'DELETE' },
+  );
 }
 
 export function getWidgetSettings(siteId: string, widgetId: string): Promise<ConsoleWidgetSettings> {
@@ -258,6 +285,34 @@ export function updateWidgetSettings(
     `/api/console/sites/${encodeURIComponent(siteId)}/widgets/${encodeURIComponent(widgetId)}/settings`,
     { method: 'PATCH', body: input },
   );
+}
+
+function pandaConnectionPath(siteId: string, widgetId: string): string {
+  return `/api/console/sites/${encodeURIComponent(siteId)}/widgets/${encodeURIComponent(widgetId)}/panda-connection`;
+}
+
+export function getPandaWidgetConnection(siteId: string, widgetId: string): Promise<PandaWidgetConnection> {
+  return apiRequest(pandaConnectionPath(siteId, widgetId));
+}
+
+export function savePandaWidgetConnection(
+  siteId: string,
+  widgetId: string,
+  input: SavePandaWidgetConnectionInput,
+): Promise<PandaWidgetConnection> {
+  return apiRequest(pandaConnectionPath(siteId, widgetId), { method: 'PUT', body: input });
+}
+
+export function disconnectPandaWidgetConnection(siteId: string, widgetId: string): Promise<void> {
+  return apiRequest(pandaConnectionPath(siteId, widgetId), { method: 'DELETE' });
+}
+
+export function testPandaWidgetConnection(siteId: string, widgetId: string): Promise<{ ok: true }> {
+  return apiRequest(`${pandaConnectionPath(siteId, widgetId)}/test`, { method: 'POST' });
+}
+
+export function rotatePandaWidgetReplyToken(siteId: string, widgetId: string): Promise<{ replyToken: string }> {
+  return apiRequest(`${pandaConnectionPath(siteId, widgetId)}/reply-token/rotate`, { method: 'POST' });
 }
 
 export async function listWidgetDomains(siteId: string, widgetId: string): Promise<ConsoleAllowedDomain[]> {
@@ -286,6 +341,20 @@ export function deleteWidgetDomain(siteId: string, widgetId: string, domainId: s
     `/api/console/sites/${encodeURIComponent(siteId)}/widgets/${encodeURIComponent(widgetId)}/domains/${encodeURIComponent(domainId)}`,
     { method: 'DELETE' },
   );
+}
+
+export async function updateWidgetDomain(
+  siteId: string,
+  widgetId: string,
+  domainId: string,
+  enabled: boolean,
+): Promise<ConsoleAllowedDomain> {
+  const response = await apiRequest<DomainResponse>(
+    `/api/console/sites/${encodeURIComponent(siteId)}/widgets/${encodeURIComponent(widgetId)}/domains/${encodeURIComponent(domainId)}`,
+    { method: 'PATCH', body: { enabled } },
+  );
+
+  return response.domain;
 }
 
 async function apiRequest<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {

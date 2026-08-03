@@ -42,7 +42,7 @@ test('basic HTML demo ESM page loads the ESM factory with explicit init', async 
   assert.match(esmHtml, /type="module"/);
   assert.match(esmHtml, /\/vendor\/index\.js/);
   assert.doesNotMatch(esmHtml, /postMessage|innerHTML/);
-  assert.match(esmHtml, /temporary iframe-load readiness/);
+  assert.match(esmHtml, /versioned exact-origin handshake/);
 });
 
 test('demo server defaults to local host, port, backend, and localhost proxy origin', () => {

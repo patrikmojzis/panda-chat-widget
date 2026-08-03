@@ -5,16 +5,16 @@ import {
   type ConversationErrorResponse,
 } from './conversation.ts';
 import type { ConversationStatus, DatabaseClient } from './db.ts';
-import { createFakeResponderReply } from './fake-responder.ts';
+import type { PandaConnectionCrypto } from './panda-connection-crypto.ts';
 import type { ConversationMessageEventEmitter } from './message-events.ts';
 import {
-  insertConversationMessage,
   insertVisitorConversationMessage,
   readMessagesForConversation,
   type ConversationMessage,
 } from './message.ts';
 import { matchOriginToAllowedDomains } from './origin-domain.ts';
 import { recordPandaDeliveryIntent } from './panda-delivery-intents.ts';
+import { readPandaWidgetConnection } from './panda-widget-connections.ts';
 import {
   toRateLimitErrorResponse,
   type PublicWriteRateLimitHook,
@@ -34,6 +34,9 @@ export type VisitorMessageRouteOptions = {
   database: DatabaseClient;
   messageEvents: ConversationMessageEventEmitter;
   publicWriteRateLimit: PublicWriteRateLimitHook;
+  pandaConnectionCrypto?: PandaConnectionCrypto | null;
+  pandaGatewayAvailable?: boolean;
+  pandaDeliveryPoke?: () => void;
 };
 
 export type VisitorMessageCreateRequest = {
@@ -83,6 +86,10 @@ export type VisitorMessageErrorResponse =
     }
   | {
       error: 'conversation_closed';
+    }
+  | {
+      error: 'panda_connection_unavailable';
+      reason: 'PANDA_CONNECTION_UNAVAILABLE';
     }
   | ConversationErrorResponse;
 
@@ -186,50 +193,68 @@ export function registerVisitorMessageRoutes(app: FastifyInstance, options: Visi
     const rateLimit = await options.publicWriteRateLimit({
       route: 'message_create',
       publicKey: widgetLookup.widget.publicKey,
+      clientAddress: request.ip,
       visitorSessionId: visitorSession.visitorSessionId,
       conversationId: conversation.conversationId,
       clientMessageId: messageRequest.request.clientMessageId,
     });
 
     if (!rateLimit.allowed) {
-      return reply.status(429).send(toRateLimitErrorResponse(rateLimit));
+      return reply.header('retry-after', String(rateLimit.retryAfterSeconds)).status(429).send(toRateLimitErrorResponse(rateLimit));
     }
 
-    const messageWrite = await options.database.transaction().execute(async (transaction) => {
-      const messageResult = await insertVisitorConversationMessage(transaction, {
-        conversationId: conversation.conversationId,
-        sender: 'visitor',
-        clientMessageId: messageRequest.request.clientMessageId,
-        body: messageRequest.request.body,
-      });
-      const messagesToEmit: ConversationMessage[] = [];
-
-      if (messageResult.inserted) {
-        await recordPandaDeliveryIntent(transaction, {
-          widgetId: widgetLookup.widget.id,
+    let messageWrite;
+    try {
+      messageWrite = await options.database.transaction().execute(async (transaction) => {
+        const messageResult = await insertVisitorConversationMessage(transaction, {
           conversationId: conversation.conversationId,
-          visitorSessionId: visitorSession.visitorSessionId,
-          visitorMessageId: messageResult.message.id,
+          sender: 'visitor',
           clientMessageId: messageRequest.request.clientMessageId,
-          routeHandle: widgetLookup.widget.pandaRouteHandle,
+          body: messageRequest.request.body,
         });
 
-        const fakeReply = createFakeResponderReply({ visitorMessage: { body: messageResult.message.body } });
-        const fakeReplyMessage = await insertConversationMessage(transaction, {
-          conversationId: conversation.conversationId,
-          sender: 'agent',
-          body: fakeReply.body,
-        });
+        if (messageResult.inserted) {
+          const connection = await readPandaWidgetConnection(transaction, widgetLookup.widget.id);
+          if (!connection || !options.pandaConnectionCrypto || options.pandaGatewayAvailable !== true) {
+            throw new PandaConnectionUnavailableError();
+          }
+          try {
+            options.pandaConnectionCrypto.decryptClientSecret(
+              connection.encryptedClientSecret,
+              connection.widgetId,
+              connection.clientId,
+            );
+          } catch {
+            throw new PandaConnectionUnavailableError();
+          }
+          const deliveryIntent = await recordPandaDeliveryIntent(transaction, {
+            widgetId: widgetLookup.widget.id,
+            conversationId: conversation.conversationId,
+            visitorSessionId: visitorSession.visitorSessionId,
+            visitorMessageId: messageResult.message.id,
+            clientMessageId: messageRequest.request.clientMessageId,
+          });
+          if (!deliveryIntent.recorded) {
+            throw new Error('Panda delivery intent was not recorded for a newly inserted visitor message');
+          }
+        }
 
-        messagesToEmit.push(messageResult.message, fakeReplyMessage);
+        return { messageResult, messagesToEmit: messageResult.inserted ? [messageResult.message] : [] };
+      });
+    } catch (error) {
+      if (error instanceof PandaConnectionUnavailableError) {
+        return reply.status(503).send({
+          error: 'panda_connection_unavailable',
+          reason: 'PANDA_CONNECTION_UNAVAILABLE',
+        });
       }
-
-      return { messageResult, messagesToEmit };
-    });
+      throw error;
+    }
 
     for (const message of messageWrite.messagesToEmit) {
       options.messageEvents.emit(message);
     }
+    if (messageWrite.messageResult.inserted) options.pandaDeliveryPoke?.();
 
     return reply.send({ message: messageWrite.messageResult.message });
   });
@@ -360,6 +385,14 @@ export function registerVisitorMessageRoutes(app: FastifyInstance, options: Visi
         messageEvents: options.messageEvents,
         response: reply.raw,
         request: request.raw,
+        ...(messageRequest.request.afterSeq === undefined
+          ? {}
+          : { afterSeq: messageRequest.request.afterSeq }),
+        readMessages: (afterSeq) => readMessagesForConversation(
+          options.database,
+          conversation.conversationId,
+          { afterSeq },
+        ),
       });
 
       return;
@@ -372,6 +405,8 @@ export function registerVisitorMessageRoutes(app: FastifyInstance, options: Visi
       .send(serializeVisitorMessageEvents(messages));
   });
 }
+
+class PandaConnectionUnavailableError extends Error {}
 
 export type FindConversationForVisitorMessageInput = {
   widgetId: string;

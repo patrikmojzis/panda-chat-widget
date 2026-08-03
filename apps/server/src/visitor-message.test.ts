@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import { buildApp } from './app.ts';
-import { createFakeResponderReply } from './fake-responder.ts';
+import { createPandaConnectionCrypto } from './panda-connection-crypto.ts';
 import { createConversationMessageEventEmitter } from './message-events.ts';
 import type { ConversationStatus, DatabaseClient, MessageSender, PandaDeliveryIntentStatus } from './db.ts';
 import type { AllowedDomainRecord } from './origin-domain.ts';
@@ -56,9 +56,10 @@ type StoredPandaDeliveryIntent = {
   visitor_session_id: string;
   visitor_message_id: string;
   client_message_id: string;
-  route_handle_snapshot: string;
   status: PandaDeliveryIntentStatus;
   claimed_at: Date | null;
+  next_attempt_at?: Date;
+  attempt_count?: number;
   created_at: Date;
   updated_at: Date;
 };
@@ -76,6 +77,22 @@ type FakeDatabaseOptions = {
   deliveryIntents?: StoredPandaDeliveryIntent[];
   intentInsertError?: Error;
   visitorInsertRaceMessage?: StoredMessage;
+  connection?: StoredPandaConnection | null;
+};
+
+type StoredPandaConnection = {
+  widget_id: string;
+  gateway_base_url: string;
+  event_type: string;
+  oauth_client_id: string;
+  oauth_client_secret_encrypted: string;
+  reply_token_hash: string;
+  revision: number;
+  last_test_status: null;
+  last_tested_at: null;
+  last_test_error_code: null;
+  created_at: Date;
+  updated_at: Date;
 };
 
 type FakeDatabase = {
@@ -97,6 +114,7 @@ type FakeDatabase = {
   messages: StoredMessage[];
   operationLog: string[];
   transactions: number;
+  setConnection(connection: StoredPandaConnection | null): void;
 };
 
 const VISITOR_SESSION_ID_A = 'visitor-session-a';
@@ -104,6 +122,7 @@ const VISITOR_SESSION_ID_B = 'visitor-session-b';
 const CONVERSATION_ID_A = 'conversation-a';
 const CONVERSATION_ID_B = 'conversation-b';
 const FIRST_CREATED_AT = new Date('2026-01-01T00:00:00Z');
+const TEST_CRYPTO = createPandaConnectionCrypto(Buffer.alloc(32, 4));
 const visitorMessageSource = await readFile(new URL('./visitor-message.ts', import.meta.url), 'utf8');
 const visitorMessageEventsSource = await readFile(new URL('./visitor-message-events.ts', import.meta.url), 'utf8');
 const visitorMessageEventRouteSource = `${visitorMessageSource}\n${visitorMessageEventsSource}`;
@@ -123,7 +142,6 @@ function enabledDemoWidget(): WidgetLookupRow {
     widgetId: 'widget-id',
     siteId: 'site-id',
     publicKey: DEMO_SEED_DATA.publicWidgetKey,
-    panda_route_handle: 'panda:workspace/alpha',
     widgetEnabled: true,
     siteEnabled: true,
   };
@@ -150,6 +168,13 @@ function createFakeDatabase(options: FakeDatabaseOptions = {}): FakeDatabase {
   const conversations = [...(options.conversations ?? [])];
   const messages = [...(options.messages ?? [])];
   const deliveryIntents = [...(options.deliveryIntents ?? [])];
+  let connection = options.connection ?? null;
+
+  const pandaConnectionQuery = {
+    selectAll: () => pandaConnectionQuery,
+    where: () => pandaConnectionQuery,
+    executeTakeFirst: async () => connection ?? undefined,
+  };
 
   const widgetQuery = {
     innerJoin: () => widgetQuery,
@@ -537,6 +562,10 @@ function createFakeDatabase(options: FakeDatabaseOptions = {}): FakeDatabase {
   const database = {
     transaction: () => ({
       execute: async (callback: (transaction: DatabaseClient) => Promise<unknown>) => {
+        const messageLength = messages.length;
+        const messageInsertLength = messageInserts.length;
+        const intentLength = deliveryIntents.length;
+        const intentInsertLength = deliveryIntentInserts.length;
         transactions += 1;
         operationLog.push('transaction:start');
 
@@ -546,6 +575,10 @@ function createFakeDatabase(options: FakeDatabaseOptions = {}): FakeDatabase {
 
           return result;
         } catch (error) {
+          messages.splice(messageLength);
+          messageInserts.splice(messageInsertLength);
+          deliveryIntents.splice(intentLength);
+          deliveryIntentInserts.splice(intentInsertLength);
           operationLog.push('transaction:rollback');
           throw error;
         }
@@ -583,6 +616,10 @@ function createFakeDatabase(options: FakeDatabaseOptions = {}): FakeDatabase {
         return createMessageSelectQuery();
       }
 
+      if (table === 'panda_widget_connections') {
+        return pandaConnectionQuery;
+      }
+
       throw new Error(`Unexpected table: ${table}`);
     },
   } as unknown as DatabaseClient;
@@ -610,6 +647,9 @@ function createFakeDatabase(options: FakeDatabaseOptions = {}): FakeDatabase {
     get transactions() {
       return transactions;
     },
+    setConnection(nextConnection) {
+      connection = nextConnection;
+    },
   };
 }
 
@@ -635,6 +675,22 @@ function createEnabledFakeDatabase(options: FakeDatabaseOptions = {}): FakeDatab
         status: 'open',
       },
     ],
+    connection: Object.prototype.hasOwnProperty.call(options, 'connection')
+      ? (options.connection ?? null)
+      : {
+          widget_id: 'widget-id',
+          gateway_base_url: 'https://panda.example.com/gateway',
+          event_type: 'chat.widget.message',
+          oauth_client_id: 'client-1',
+          oauth_client_secret_encrypted: TEST_CRYPTO.encryptClientSecret('secret-1', 'widget-id', 'client-1'),
+          reply_token_hash: 'hash',
+          revision: 1,
+          last_test_status: null,
+          last_tested_at: null,
+          last_test_error_code: null,
+          created_at: FIRST_CREATED_AT,
+          updated_at: FIRST_CREATED_AT,
+        },
   };
 
   if (options.messages) {
@@ -656,7 +712,26 @@ function createEnabledFakeDatabase(options: FakeDatabaseOptions = {}): FakeDatab
   return createFakeDatabase(fakeOptions);
 }
 
-test('POST /api/widgets/:publicKey/messages stores a visitor message then a fake agent reply', async () => {
+function buildMessageApp(fake: FakeDatabase, options: {
+  deliveryPoke?: () => void;
+  messageEvents?: ReturnType<typeof createConversationMessageEventEmitter>;
+} = {}) {
+  return buildApp({
+    database: fake.database,
+    ...(options.messageEvents ? { messageEvents: options.messageEvents } : {}),
+    pandaGateway: {
+      crypto: TEST_CRYPTO,
+      publicAppOrigin: 'https://chat.example.com',
+      gatewayClient: {
+        acquireAccessToken: async () => { throw new Error('not called from visitor request'); },
+        sendEvent: async () => { throw new Error('not called from visitor request'); },
+      },
+      ...(options.deliveryPoke ? { deliveryPoke: options.deliveryPoke } : {}),
+    },
+  });
+}
+
+test('POST /api/widgets/:publicKey/messages stores one visitor message and queues Gateway delivery', async () => {
   const fake = createEnabledFakeDatabase({
     messages: [
       messageRow({
@@ -680,7 +755,7 @@ test('POST /api/widgets/:publicKey/messages stores a visitor message then a fake
       body: event.message.body,
     });
   });
-  const app = buildApp({ database: fake.database, messageEvents });
+  const app = buildMessageApp(fake, { messageEvents });
 
   try {
     const response = await app.inject({
@@ -720,7 +795,7 @@ test('POST /api/widgets/:publicKey/messages stores a visitor message then a fake
     assert.deepEqual(fake.messageClientMessageLookups, [
       { conversationId: CONVERSATION_ID_A, clientMessageId: 'client-message-1' },
     ]);
-    assert.deepEqual(fake.messageSeqLookups, [CONVERSATION_ID_A, CONVERSATION_ID_A]);
+    assert.deepEqual(fake.messageSeqLookups, [CONVERSATION_ID_A]);
     assert.deepEqual(
       fake.messageInserts.map((values) => ({
         conversation_id: values.conversation_id,
@@ -737,13 +812,6 @@ test('POST /api/widgets/:publicKey/messages stores a visitor message then a fake
           client_message_id: 'client-message-1',
           body: 'Hello from visitor',
         },
-        {
-          conversation_id: CONVERSATION_ID_A,
-          seq: 3,
-          sender: 'agent',
-          client_message_id: null,
-          body: createFakeResponderReply({ visitorMessage: { body: 'Hello from visitor' } }).body,
-        },
       ],
     );
     assert.deepEqual(
@@ -753,7 +821,6 @@ test('POST /api/widgets/:publicKey/messages stores a visitor message then a fake
         visitor_session_id: values.visitor_session_id,
         visitor_message_id: values.visitor_message_id,
         client_message_id: values.client_message_id,
-        route_handle_snapshot: values.route_handle_snapshot,
         status: values.status,
       })),
       [
@@ -763,7 +830,6 @@ test('POST /api/widgets/:publicKey/messages stores a visitor message then a fake
           visitor_session_id: VISITOR_SESSION_ID_A,
           visitor_message_id: 'message-2',
           client_message_id: 'client-message-1',
-          route_handle_snapshot: 'panda:workspace/alpha',
           status: 'queued',
         },
       ],
@@ -778,23 +844,14 @@ test('POST /api/widgets/:publicKey/messages stores a visitor message then a fake
         clientMessageId: 'client-message-1',
         body: 'Hello from visitor',
       },
-      {
-        event: 'message',
-        seq: 3,
-        sender: 'agent',
-        clientMessageId: null,
-        body: createFakeResponderReply({ visitorMessage: { body: 'Hello from visitor' } }).body,
-      },
     ]);
     assert.equal(fake.transactions, 1);
     assert.deepEqual(fake.operationLog, [
       'transaction:start',
       'insert:message:visitor',
       'insert:intent',
-      'insert:message:agent',
       'transaction:commit',
       'emit:visitor:2',
-      'emit:agent:3',
     ]);
   } finally {
     subscription.close();
@@ -802,12 +859,11 @@ test('POST /api/widgets/:publicKey/messages stores a visitor message then a fake
   }
 });
 
-
-test('POST /api/widgets/:publicKey/messages skips delivery intents for unconfigured widgets but keeps fake replies', async () => {
-  const fake = createEnabledFakeDatabase({
-    widget: { ...enabledDemoWidget(), panda_route_handle: null },
+test('POST /api/widgets/:publicKey/messages pokes delivery only after the transaction commits', async () => {
+  const fake = createEnabledFakeDatabase();
+  const app = buildMessageApp(fake, {
+    deliveryPoke: () => fake.operationLog.push('worker:poke'),
   });
-  const app = buildApp({ database: fake.database });
 
   try {
     const response = await app.inject({
@@ -818,19 +874,34 @@ test('POST /api/widgets/:publicKey/messages skips delivery intents for unconfigu
     });
 
     assert.equal(response.statusCode, 200);
-    assertNoPandaConnectionFields(response.json());
+    assert.deepEqual(fake.operationLog.slice(-2), ['transaction:commit', 'worker:poke']);
+  } finally {
+    await app.close();
+  }
+});
+
+
+test('POST /api/widgets/:publicKey/messages rejects unconfigured widgets and rolls back the message', async () => {
+  const fake = createEnabledFakeDatabase({
+    connection: null,
+  });
+  const app = buildMessageApp(fake);
+
+  try {
+    const response = await app.inject({
+      method: 'POST',
+      url: `/api/widgets/${DEMO_SEED_DATA.publicWidgetKey}/messages`,
+      headers: { origin: 'http://localhost:5173' },
+      payload: validMessagePayload(),
+    });
+
+    assert.equal(response.statusCode, 503);
+    assert.deepEqual(response.json(), { error: 'panda_connection_unavailable', reason: 'PANDA_CONNECTION_UNAVAILABLE' });
     assert.deepEqual(fake.deliveryIntentInserts, []);
     assert.deepEqual(fake.deliveryIntents, []);
     assert.deepEqual(
       fake.messageInserts.map((values) => ({ sender: values.sender, seq: values.seq, body: values.body })),
-      [
-        { sender: 'visitor', seq: 1, body: 'Hello from visitor' },
-        {
-          sender: 'agent',
-          seq: 2,
-          body: createFakeResponderReply({ visitorMessage: { body: 'Hello from visitor' } }).body,
-        },
-      ],
+      [],
     );
     assert.equal(fake.transactions, 1);
   } finally {
@@ -846,7 +917,7 @@ test('POST /api/widgets/:publicKey/messages does not emit uncommitted messages w
     fake.operationLog.push(`emit:${event.message.sender}:${event.message.seq}`);
     emittedMessages.push({ sender: event.message.sender, seq: event.message.seq });
   });
-  const app = buildApp({ database: fake.database, messageEvents });
+  const app = buildMessageApp(fake, { messageEvents });
 
   try {
     const response = await app.inject({
@@ -862,7 +933,7 @@ test('POST /api/widgets/:publicKey/messages does not emit uncommitted messages w
     assert.deepEqual(fake.deliveryIntentInserts, []);
     assert.deepEqual(
       fake.messageInserts.map((values) => ({ sender: values.sender, seq: values.seq, body: values.body })),
-      [{ sender: 'visitor', seq: 1, body: 'Hello from visitor' }],
+      [],
     );
     assert.equal(fake.transactions, 1);
     assert.deepEqual(fake.operationLog, [
@@ -891,7 +962,7 @@ test('public message routes reject invalid public keys before lookup or writes',
 
   for (const request of cases) {
     const fake = createEnabledFakeDatabase();
-    const app = buildApp({ database: fake.database });
+    const app = buildMessageApp(fake);
 
     try {
       const response = await app.inject(
@@ -929,7 +1000,7 @@ test('POST /api/widgets/:publicKey/messages rate-limit hook can reject before me
     database: fake.database,
     publicWriteRateLimit: (input) => {
       rateLimitInputs.push(input);
-      return { allowed: false, reason: 'too_many_requests' };
+      return { allowed: false, reason: 'too_many_requests', retryAfterSeconds: 9 };
     },
   });
 
@@ -942,10 +1013,12 @@ test('POST /api/widgets/:publicKey/messages rate-limit hook can reject before me
     });
 
     assert.equal(response.statusCode, 429);
+    assert.equal(response.headers['retry-after'], '9');
     assert.deepEqual(response.json(), { error: 'rate_limited', reason: 'too_many_requests' });
     assert.deepEqual(rateLimitInputs, [{
       route: 'message_create',
       publicKey: DEMO_SEED_DATA.publicWidgetKey,
+      clientAddress: '127.0.0.1',
       visitorSessionId: VISITOR_SESSION_ID_A,
       conversationId: CONVERSATION_ID_A,
       clientMessageId: 'client-message-1',
@@ -960,7 +1033,7 @@ test('POST /api/widgets/:publicKey/messages rate-limit hook can reject before me
 
 test('POST /api/widgets/:publicKey/messages replays the original visitor message for duplicate client ids', async () => {
   const fake = createEnabledFakeDatabase();
-  const app = buildApp({ database: fake.database });
+  const app = buildMessageApp(fake);
 
   try {
     const firstResponse = await app.inject({
@@ -987,35 +1060,54 @@ test('POST /api/widgets/:publicKey/messages replays the original visitor message
       { conversationId: CONVERSATION_ID_A, clientMessageId: 'client-message-1' },
       { conversationId: CONVERSATION_ID_A, clientMessageId: 'client-message-1' },
     ]);
-    assert.deepEqual(fake.messageSeqLookups, [CONVERSATION_ID_A, CONVERSATION_ID_A]);
+    assert.deepEqual(fake.messageSeqLookups, [CONVERSATION_ID_A]);
     assert.deepEqual(
       fake.messageInserts.map((values) => ({ sender: values.sender, seq: values.seq, body: values.body })),
-      [
-        { sender: 'visitor', seq: 1, body: 'Hello from visitor' },
-        {
-          sender: 'agent',
-          seq: 2,
-          body: createFakeResponderReply({ visitorMessage: { body: 'Hello from visitor' } }).body,
-        },
-      ],
+      [{ sender: 'visitor', seq: 1, body: 'Hello from visitor' }],
     );
     assert.deepEqual(
       fake.deliveryIntentInserts.map((values) => ({
         visitor_message_id: values.visitor_message_id,
         client_message_id: values.client_message_id,
-        route_handle_snapshot: values.route_handle_snapshot,
         status: values.status,
       })),
       [
         {
           visitor_message_id: 'message-1',
           client_message_id: 'client-message-1',
-          route_handle_snapshot: 'panda:workspace/alpha',
           status: 'queued',
         },
       ],
     );
     assert.equal(fake.transactions, 2);
+  } finally {
+    await app.close();
+  }
+});
+
+test('POST /api/widgets/:publicKey/messages replays an accepted duplicate after disconnect', async () => {
+  const fake = createEnabledFakeDatabase();
+  const app = buildMessageApp(fake);
+
+  try {
+    const firstResponse = await app.inject({
+      method: 'POST',
+      url: `/api/widgets/${DEMO_SEED_DATA.publicWidgetKey}/messages`,
+      headers: { origin: 'http://localhost:5173' },
+      payload: validMessagePayload(),
+    });
+    fake.setConnection(null);
+    const replayResponse = await app.inject({
+      method: 'POST',
+      url: `/api/widgets/${DEMO_SEED_DATA.publicWidgetKey}/messages`,
+      headers: { origin: 'http://localhost:5173' },
+      payload: validMessagePayload(),
+    });
+
+    assert.equal(firstResponse.statusCode, 200);
+    assert.equal(replayResponse.statusCode, 200);
+    assert.equal(replayResponse.json().message.id, firstResponse.json().message.id);
+    assert.equal(fake.deliveryIntentInserts.length, 1);
   } finally {
     await app.close();
   }
@@ -1037,7 +1129,7 @@ test('POST /api/widgets/:publicKey/messages replays concurrent duplicate visitor
   const subscription = messageEvents.subscribe(CONVERSATION_ID_A, (event) => {
     emittedMessages.push({ sender: event.message.sender, seq: event.message.seq });
   });
-  const app = buildApp({ database: fake.database, messageEvents });
+  const app = buildMessageApp(fake, { messageEvents });
 
   try {
     const response = await app.inject({
@@ -1086,7 +1178,7 @@ test('POST /api/widgets/:publicKey/messages replays concurrent duplicate visitor
 
 test('POST /api/widgets/:publicKey/messages scopes duplicate client ids to a conversation', async () => {
   const fake = createEnabledFakeDatabase();
-  const app = buildApp({ database: fake.database });
+  const app = buildMessageApp(fake);
 
   try {
     const firstResponse = await app.inject({
@@ -1139,8 +1231,6 @@ test('POST /api/widgets/:publicKey/messages scopes duplicate client ids to a con
     ]);
     assert.deepEqual(fake.messageSeqLookups, [
       CONVERSATION_ID_A,
-      CONVERSATION_ID_A,
-      CONVERSATION_ID_B,
       CONVERSATION_ID_B,
     ]);
     assert.deepEqual(
@@ -1158,24 +1248,10 @@ test('POST /api/widgets/:publicKey/messages scopes duplicate client ids to a con
           body: 'Hello from visitor',
         },
         {
-          conversation_id: CONVERSATION_ID_A,
-          seq: 2,
-          sender: 'agent',
-          body: createFakeResponderReply({ visitorMessage: { body: 'Hello from visitor' } }).body,
-        },
-        {
           conversation_id: CONVERSATION_ID_B,
           seq: 1,
           sender: 'visitor',
           body: 'Same client id in another conversation',
-        },
-        {
-          conversation_id: CONVERSATION_ID_B,
-          seq: 2,
-          sender: 'agent',
-          body: createFakeResponderReply({
-            visitorMessage: { body: 'Same client id in another conversation' },
-          }).body,
         },
       ],
     );
@@ -1196,7 +1272,7 @@ test('POST /api/widgets/:publicKey/messages scopes duplicate client ids to a con
         {
           conversation_id: CONVERSATION_ID_B,
           visitor_session_id: VISITOR_SESSION_ID_B,
-          visitor_message_id: 'message-3',
+          visitor_message_id: 'message-2',
           client_message_id: 'client-message-1',
         },
       ],
@@ -1207,9 +1283,9 @@ test('POST /api/widgets/:publicKey/messages scopes duplicate client ids to a con
 });
 
 
-test('GET /api/widgets/:publicKey/messages returns inserted visitor message then fake reply', async () => {
+test('GET /api/widgets/:publicKey/messages returns the accepted visitor message without a fake reply', async () => {
   const fake = createEnabledFakeDatabase();
-  const app = buildApp({ database: fake.database });
+  const app = buildMessageApp(fake);
 
   try {
     const postResponse = await app.inject({
@@ -1231,19 +1307,12 @@ test('GET /api/widgets/:publicKey/messages returns inserted visitor message then
       url: `${messageListUrl()}&afterSeq=${postMessage.seq}`,
       headers: { origin: 'http://localhost:5173' },
     });
-    const afterReplyResponse = await app.inject({
-      method: 'GET',
-      url: `${messageListUrl()}&afterSeq=${postMessage.seq + 1}`,
-      headers: { origin: 'http://localhost:5173' },
-    });
 
     assert.equal(postResponse.statusCode, 200);
     assert.equal(listResponse.statusCode, 200);
     assert.equal(afterVisitorResponse.statusCode, 200);
-    assert.equal(afterReplyResponse.statusCode, 200);
     assertNoPandaConnectionFields(listResponse.json());
     assertNoPandaConnectionFields(afterVisitorResponse.json());
-    assertNoPandaConnectionFields(afterReplyResponse.json());
     assert.deepEqual(
       listResponse.json().messages.map((message: { seq: number; sender: string; clientMessageId: string | null; body: string }) => ({
         seq: message.seq,
@@ -1258,12 +1327,6 @@ test('GET /api/widgets/:publicKey/messages returns inserted visitor message then
           clientMessageId: 'client-message-1',
           body: 'Hello from visitor',
         },
-        {
-          seq: 2,
-          sender: 'agent',
-          clientMessageId: null,
-          body: createFakeResponderReply({ visitorMessage: { body: 'Hello from visitor' } }).body,
-        },
       ],
     );
     assert.deepEqual(
@@ -1272,21 +1335,13 @@ test('GET /api/widgets/:publicKey/messages returns inserted visitor message then
         sender: message.sender,
         body: message.body,
       })),
-      [
-        {
-          seq: 2,
-          sender: 'agent',
-          body: createFakeResponderReply({ visitorMessage: { body: 'Hello from visitor' } }).body,
-        },
-      ],
+      [],
     );
-    assert.deepEqual(afterReplyResponse.json().messages, []);
     assert.deepEqual(fake.messageReadLookups, [
       { conversationId: CONVERSATION_ID_A },
       { conversationId: CONVERSATION_ID_A, afterSeq: 1 },
-      { conversationId: CONVERSATION_ID_A, afterSeq: 2 },
     ]);
-    assert.equal(fake.messageInserts.length, 2);
+    assert.equal(fake.messageInserts.length, 1);
   } finally {
     await app.close();
   }
@@ -1301,7 +1356,7 @@ test('GET /api/widgets/:publicKey/messages returns conversation messages in seq 
       messageRow({ id: 'message-2', conversationId: CONVERSATION_ID_A, seq: 2, body: 'Second' }),
     ],
   });
-  const app = buildApp({ database: fake.database });
+  const app = buildMessageApp(fake);
 
   try {
     const response = await app.inject({
@@ -1345,7 +1400,7 @@ test('GET /api/widgets/:publicKey/messages filters messages after seq', async ()
       messageRow({ id: 'message-2', conversationId: CONVERSATION_ID_A, seq: 2, body: 'Second' }),
     ],
   });
-  const app = buildApp({ database: fake.database });
+  const app = buildMessageApp(fake);
 
   try {
     const response = await app.inject({
@@ -1385,7 +1440,7 @@ test('GET /api/widgets/:publicKey/messages/events treats afterSeq as reconnect c
       messageRow({ id: 'message-2', conversationId: CONVERSATION_ID_A, seq: 2, sender: 'agent', body: 'Fake reply' }),
     ],
   });
-  const app = buildApp({ database: fake.database });
+  const app = buildMessageApp(fake);
 
   try {
     const response = await app.inject({
@@ -1427,7 +1482,7 @@ test('GET /api/widgets/:publicKey/messages/events returns a ready event when no 
   const fake = createEnabledFakeDatabase({
     messages: [messageRow({ id: 'message-1', conversationId: CONVERSATION_ID_A, seq: 1, body: 'Already read' })],
   });
-  const app = buildApp({ database: fake.database });
+  const app = buildMessageApp(fake);
 
   try {
     const response = await app.inject({
@@ -1461,7 +1516,7 @@ test('GET /api/widgets/:publicKey/messages/events rejects missing or invalid que
 
   for (const [url, reason] of cases) {
     const fake = createEnabledFakeDatabase();
-    const app = buildApp({ database: fake.database });
+    const app = buildMessageApp(fake);
 
     try {
       const response = await app.inject({
@@ -1485,7 +1540,7 @@ test('GET /api/widgets/:publicKey/messages/events rejects visitor sessions outsi
   const fake = createEnabledFakeDatabase({
     visitorSessions: [{ id: VISITOR_SESSION_ID_A, widget_id: 'other-widget-id' }],
   });
-  const app = buildApp({ database: fake.database });
+  const app = buildMessageApp(fake);
 
   try {
     const response = await app.inject({
@@ -1506,7 +1561,7 @@ test('GET /api/widgets/:publicKey/messages/events rejects visitor sessions outsi
 
 test('GET /api/widgets/:publicKey/messages/events rejects conversations outside the visitor session before streaming', async () => {
   const fake = createEnabledFakeDatabase();
-  const app = buildApp({ database: fake.database });
+  const app = buildMessageApp(fake);
 
   try {
     const response = await app.inject({
@@ -1538,7 +1593,7 @@ test('GET /api/widgets/:publicKey/messages/events rejects closed conversations b
       },
     ],
   });
-  const app = buildApp({ database: fake.database });
+  const app = buildMessageApp(fake);
 
   try {
     const response = await app.inject({
@@ -1558,7 +1613,7 @@ test('GET /api/widgets/:publicKey/messages/events rejects closed conversations b
 
 test('GET /api/widgets/:publicKey/messages/events rejects disallowed origins before streaming', async () => {
   const fake = createEnabledFakeDatabase();
-  const app = buildApp({ database: fake.database });
+  const app = buildMessageApp(fake);
 
   try {
     const response = await app.inject({
@@ -1591,7 +1646,7 @@ test('GET /api/widgets/:publicKey/messages rejects missing or invalid query befo
 
   for (const [url, reason] of cases) {
     const fake = createEnabledFakeDatabase();
-    const app = buildApp({ database: fake.database });
+    const app = buildMessageApp(fake);
 
     try {
       const response = await app.inject({
@@ -1615,7 +1670,7 @@ test('GET /api/widgets/:publicKey/messages rejects visitor sessions outside the 
   const fake = createEnabledFakeDatabase({
     visitorSessions: [{ id: VISITOR_SESSION_ID_A, widget_id: 'other-widget-id' }],
   });
-  const app = buildApp({ database: fake.database });
+  const app = buildMessageApp(fake);
 
   try {
     const response = await app.inject({
@@ -1635,7 +1690,7 @@ test('GET /api/widgets/:publicKey/messages rejects visitor sessions outside the 
 
 test('GET /api/widgets/:publicKey/messages rejects conversations outside the visitor session before read', async () => {
   const fake = createEnabledFakeDatabase();
-  const app = buildApp({ database: fake.database });
+  const app = buildMessageApp(fake);
 
   try {
     const response = await app.inject({
@@ -1666,7 +1721,7 @@ test('GET /api/widgets/:publicKey/messages rejects closed conversations before r
       },
     ],
   });
-  const app = buildApp({ database: fake.database });
+  const app = buildMessageApp(fake);
 
   try {
     const response = await app.inject({
@@ -1685,7 +1740,7 @@ test('GET /api/widgets/:publicKey/messages rejects closed conversations before r
 
 test('GET /api/widgets/:publicKey/messages rejects disallowed origins before read', async () => {
   const fake = createEnabledFakeDatabase();
-  const app = buildApp({ database: fake.database });
+  const app = buildMessageApp(fake);
 
   try {
     const response = await app.inject({
@@ -1737,7 +1792,7 @@ test('POST /api/widgets/:publicKey/messages rejects missing or invalid request f
 
   for (const [payload, reason] of cases) {
     const fake = createEnabledFakeDatabase();
-    const app = buildApp({ database: fake.database });
+    const app = buildMessageApp(fake);
 
     try {
       const response = await app.inject({
@@ -1761,7 +1816,7 @@ test('POST /api/widgets/:publicKey/messages rejects visitor sessions outside the
   const fake = createEnabledFakeDatabase({
     visitorSessions: [{ id: VISITOR_SESSION_ID_A, widget_id: 'other-widget-id' }],
   });
-  const app = buildApp({ database: fake.database });
+  const app = buildMessageApp(fake);
 
   try {
     const response = await app.inject({
@@ -1782,7 +1837,7 @@ test('POST /api/widgets/:publicKey/messages rejects visitor sessions outside the
 
 test('POST /api/widgets/:publicKey/messages rejects conversations outside the visitor session before insert', async () => {
   const fake = createEnabledFakeDatabase();
-  const app = buildApp({ database: fake.database });
+  const app = buildMessageApp(fake);
 
   try {
     const response = await app.inject({
@@ -1814,7 +1869,7 @@ test('POST /api/widgets/:publicKey/messages rejects closed conversations before 
       },
     ],
   });
-  const app = buildApp({ database: fake.database });
+  const app = buildMessageApp(fake);
 
   try {
     const response = await app.inject({
@@ -1834,7 +1889,7 @@ test('POST /api/widgets/:publicKey/messages rejects closed conversations before 
 
 test('POST /api/widgets/:publicKey/messages rejects disallowed origins before insert', async () => {
   const fake = createEnabledFakeDatabase();
-  const app = buildApp({ database: fake.database });
+  const app = buildMessageApp(fake);
 
   try {
     const response = await app.inject({
@@ -1888,7 +1943,7 @@ test('findConversationForVisitorMessage distinguishes open, closed, and wrong-ow
   }), { status: 'not_found' });
 });
 
-test('visitor message route has SSE catch-up, fake reply, and local intent seams without Gateway/CLI/network/worker behavior', () => {
+test('visitor message route queues delivery without fake replies or Gateway network I/O', () => {
   assert.match(visitorMessageSource, /\/api\/widgets\/:publicKey\/messages/);
   assert.match(visitorMessageSource, /\/api\/widgets\/:publicKey\/messages\/events/);
   assert.match(visitorMessageEventRouteSource, /text\/event-stream/);
@@ -1897,16 +1952,15 @@ test('visitor message route has SSE catch-up, fake reply, and local intent seams
   assert.match(visitorMessageSource, /streamVisitorMessageEvents/);
   assert.match(visitorMessageSource, /reply\.hijack/);
   assert.match(visitorMessageSource, /messageEvents\.emit/);
-  assert.match(visitorMessageSource, /createFakeResponderReply/);
+  assert.doesNotMatch(visitorMessageSource, /createFakeResponderReply|sender: 'agent'/);
   assert.match(visitorMessageSource, /insertVisitorConversationMessage/);
-  assert.match(visitorMessageSource, /insertConversationMessage/);
+  assert.doesNotMatch(visitorMessageSource, /insertConversationMessage/);
   assert.match(visitorMessageSource, /recordPandaDeliveryIntent/);
-  assert.match(visitorMessageSource, /sender: 'agent'/);
   assert.match(visitorMessageSource, /readMessagesForConversation/);
   assert.match(visitorMessageSource, /clientMessageId/);
   assert.doesNotMatch(
     visitorMessageEventRouteSource,
-    /sender: 'system'|EventSource|WebSocket|Gateway|\bCLI\b|fetch|child_process|dispatcher|Worker|localStorage|postMessage|setTimeout|setInterval|retry|dead-letter|delivered|failed|reply-ingestion/i,
+    /sender: 'system'|EventSource|WebSocket|fetch|child_process|localStorage|postMessage|setTimeout/i,
   );
 });
 

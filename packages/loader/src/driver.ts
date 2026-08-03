@@ -1,11 +1,13 @@
 /**
  * Driver interface for the widget lifecycle core.
- * S1 injects an iframe-load adapter; S2 replaces with handshake + shell-ready.
+ * The driver owns the exact-origin iframe handshake and shell-ready boundary.
  */
+
+import type { PandaChatWidgetErrorCode } from './types.js';
 
 export interface WidgetDriverCallbacks {
   onReady(): void;
-  onError(): void;
+  onError(code: Extract<PandaChatWidgetErrorCode, 'IFRAME_LOAD_FAILED' | 'HANDSHAKE_TIMEOUT' | 'ORIGIN_MISMATCH' | 'PROTOCOL_MISMATCH'>): void;
   onVisibilityIntent(open: boolean): void;
 }
 

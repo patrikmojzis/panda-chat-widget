@@ -44,9 +44,17 @@ test('server runtime creates one DB client, injects it into buildApp, and closes
   let buildOptions: BuildAppOptions | undefined;
   let listenOptions: ListenOptions | undefined;
   let closedDatabase: DatabaseClient | undefined;
+  let workerStopped = false;
 
   const runtime = await startServerRuntime({
-    loadConfig: () => ({ listen: { host: '127.0.0.1', port: 0 }, logger: false, auth: { secureCookies: true } }),
+    loadConfig: () => ({
+      listen: { host: '127.0.0.1', port: 0 },
+      logger: false,
+      auth: { secureCookies: true },
+      pandaGateway: { credentialsMasterKey: Buffer.alloc(32, 1), publicAppOrigin: 'https://chat.example.com' },
+      publicWriteRateLimit: { maxRequests: 10, windowMs: 1_000 },
+      trustProxy: true,
+    }),
     loadDatabaseConfig: () => ({ url: 'postgresql://user:pass@127.0.0.1:5432/widget' }),
     createDatabase: () => database,
     buildApp: (options) => {
@@ -60,6 +68,10 @@ test('server runtime creates one DB client, injects it into buildApp, and closes
     closeDatabase: async (client) => {
       closedDatabase = client;
     },
+    startPandaDeliveryWorker: () => ({
+      poke: () => undefined,
+      stop: async () => { workerStopped = true; },
+    }),
   });
 
   assert.equal(runtime?.app, app);
@@ -67,12 +79,17 @@ test('server runtime creates one DB client, injects it into buildApp, and closes
   assert.equal(buildOptions?.database, database);
   assert.equal(buildOptions?.logger, false);
   assert.deepEqual(buildOptions?.auth, { secureCookies: true });
+  assert.equal(buildOptions?.pandaGateway?.publicAppOrigin, 'https://chat.example.com');
+  assert.ok(buildOptions?.pandaGateway?.crypto);
+  assert.equal(typeof buildOptions?.publicWriteRateLimit, 'function');
+  assert.equal(buildOptions?.trustProxy, true);
   assert.deepEqual(listenOptions, { host: '127.0.0.1', port: 0 });
   assert.equal(closedDatabase, undefined);
 
   await app.close();
 
   assert.equal(closedDatabase, database);
+  assert.equal(workerStopped, true);
 });
 
 test('server runtime closes the DB-backed app and sets exit code when listen fails', async () => {
@@ -82,7 +99,14 @@ test('server runtime closes the DB-backed app and sets exit code when listen fai
   const exitCodes: number[] = [];
 
   const runtime = await startServerRuntime({
-    loadConfig: () => ({ listen: { host: '127.0.0.1', port: 3000 }, logger: true, auth: { secureCookies: false } }),
+    loadConfig: () => ({
+      listen: { host: '127.0.0.1', port: 3000 },
+      logger: true,
+      auth: { secureCookies: false },
+      pandaGateway: { credentialsMasterKey: null, publicAppOrigin: null },
+      publicWriteRateLimit: { maxRequests: 60, windowMs: 60_000 },
+      trustProxy: false,
+    }),
     loadDatabaseConfig: () => ({ url: 'postgresql://user:pass@127.0.0.1:5432/widget' }),
     createDatabase: () => database,
     buildApp: () => app,

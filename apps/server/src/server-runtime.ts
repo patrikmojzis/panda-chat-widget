@@ -13,12 +13,21 @@ import {
   type DatabaseClient,
 } from './db.ts';
 import { listen, type ListenOptions } from './listen.ts';
+import { createPandaConnectionCrypto } from './panda-connection-crypto.ts';
+import { createPandaGatewayClient } from './panda-gateway-client.ts';
+import {
+  startPandaDeliveryWorker,
+  type PandaDeliveryWorker,
+  type PandaDeliveryWorkerOptions,
+} from './panda-delivery-worker.ts';
+import { createDatabasePublicWriteRateLimit } from './rate-limit.ts';
 import { safeErrorForLog } from './server-logging.ts';
 
 export type ServerRuntime = {
   app: FastifyInstance;
   config: ServerConfig;
   database: DatabaseClient;
+  pandaDeliveryWorker: PandaDeliveryWorker | null;
 };
 
 export type ServerRuntimeDependencies = {
@@ -29,22 +38,51 @@ export type ServerRuntimeDependencies = {
   loadConfig?: () => ServerConfig;
   loadDatabaseConfig?: () => DatabaseConfig;
   setExitCode?: (exitCode: number) => void;
+  startPandaDeliveryWorker?: (options: PandaDeliveryWorkerOptions) => PandaDeliveryWorker;
 };
 
 export async function startServerRuntime(dependencies: ServerRuntimeDependencies = {}): Promise<ServerRuntime | null> {
   const resolved = resolveDependencies(dependencies);
   const config = resolved.loadConfig();
   const database = resolved.createDatabase(resolved.loadDatabaseConfig());
-  const app = resolved.buildApp({ logger: config.logger, database, auth: config.auth });
+  const crypto = config.pandaGateway.credentialsMasterKey
+    ? createPandaConnectionCrypto(config.pandaGateway.credentialsMasterKey)
+    : null;
+  const gatewayClient = createPandaGatewayClient();
+  let pandaDeliveryWorker: PandaDeliveryWorker | null = null;
+  const app = resolved.buildApp({
+    logger: config.logger,
+    trustProxy: config.trustProxy,
+    database,
+    auth: config.auth,
+    pandaGateway: {
+      crypto,
+      gatewayClient,
+      publicAppOrigin: config.pandaGateway.publicAppOrigin,
+      deliveryPoke: () => pandaDeliveryWorker?.poke(),
+    },
+    publicWriteRateLimit: createDatabasePublicWriteRateLimit(database, config.publicWriteRateLimit),
+  });
 
   app.addHook('onClose', async () => {
+    await pandaDeliveryWorker?.stop();
     await resolved.closeDatabase(database);
   });
 
   try {
     await resolved.listen(app, config.listen);
 
-    return { app, config, database };
+    if (crypto && config.pandaGateway.publicAppOrigin) {
+      pandaDeliveryWorker = resolved.startPandaDeliveryWorker({
+        database,
+        crypto,
+        gatewayClient,
+        publicAppOrigin: config.pandaGateway.publicAppOrigin,
+        logger: app.log,
+      });
+    }
+
+    return { app, config, database, pandaDeliveryWorker };
   } catch (error) {
     app.log.error({ error: safeErrorForLog(error) }, 'server failed to start');
     await closeAppAfterStartFailure(app);
@@ -65,6 +103,7 @@ function resolveDependencies(dependencies: ServerRuntimeDependencies): Required<
     setExitCode: dependencies.setExitCode ?? ((exitCode) => {
       process.exitCode = exitCode;
     }),
+    startPandaDeliveryWorker: dependencies.startPandaDeliveryWorker ?? startPandaDeliveryWorker,
   };
 }
 

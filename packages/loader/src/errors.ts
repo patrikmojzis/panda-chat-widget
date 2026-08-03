@@ -1,6 +1,6 @@
 import type { PandaChatWidgetErrorCode, PandaChatWidgetSafeError } from './types.js';
 
-type S1ErrorCode = Extract<
+type ActiveErrorCode = Extract<
   PandaChatWidgetErrorCode,
   | 'MISSING_PUBLIC_KEY'
   | 'INVALID_OPTIONS'
@@ -11,9 +11,12 @@ type S1ErrorCode = Extract<
   | 'NOT_INITIALIZED'
   | 'DESTROYED'
   | 'IFRAME_LOAD_FAILED'
+  | 'HANDSHAKE_TIMEOUT'
+  | 'ORIGIN_MISMATCH'
+  | 'PROTOCOL_MISMATCH'
 >;
 
-const ERROR_MESSAGES: Record<S1ErrorCode, string> = {
+const ERROR_MESSAGES: Record<ActiveErrorCode, string> = {
   MISSING_PUBLIC_KEY: 'A non-empty publicKey is required.',
   INVALID_OPTIONS: 'Invalid widget options.',
   INVALID_BASE_URL: 'baseUrl must resolve to an absolute http: or https: URL.',
@@ -23,9 +26,12 @@ const ERROR_MESSAGES: Record<S1ErrorCode, string> = {
   NOT_INITIALIZED: 'Widget is not initialized.',
   DESTROYED: 'Widget has been destroyed.',
   IFRAME_LOAD_FAILED: 'Widget iframe failed to load.',
+  HANDSHAKE_TIMEOUT: 'Widget iframe did not become ready in time.',
+  ORIGIN_MISMATCH: 'Widget iframe responded from an unexpected origin.',
+  PROTOCOL_MISMATCH: 'Widget iframe uses an incompatible protocol.',
 };
 
-export function createSafeError(scope: 'init', code: S1ErrorCode, recoverable: boolean): PandaChatWidgetSafeError {
+export function createSafeError(scope: 'init' | 'protocol', code: ActiveErrorCode, recoverable: boolean): PandaChatWidgetSafeError {
   return Object.freeze({ scope, code, recoverable, message: ERROR_MESSAGES[code] });
 }
 

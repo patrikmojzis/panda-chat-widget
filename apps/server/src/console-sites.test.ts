@@ -198,6 +198,7 @@ function createFakeConsoleDatabase(): FakeConsoleDatabase {
     selectFrom: (table: string) => createSelectQuery(fake, table),
     insertInto: (table: string) => createInsertQuery(fake, table),
     updateTable: (table: string) => createUpdateQuery(fake, table),
+    deleteFrom: (table: string) => createDeleteQuery(fake, table),
   };
 
   fake.database = database as unknown as DatabaseClient;
@@ -313,18 +314,41 @@ function createUpdateQuery(fake: FakeConsoleDatabase, table: string) {
       return query;
     },
     execute: async () => {
-      if (table !== 'auth_sessions') {
-        throw new Error(`Unexpected update table: ${table}`);
-      }
-
-      for (const session of fake.authSessions) {
-        if (matchesWhereClauses(session, wheres)) {
-          Object.assign(session, updates);
-        }
-      }
+      const rows = table === 'auth_sessions'
+        ? fake.authSessions
+        : table === 'sites'
+          ? fake.sites
+          : table === 'widgets'
+            ? fake.widgets
+            : null;
+      if (!rows) throw new Error(`Unexpected update table: ${table}`);
+      for (const row of rows) if (matchesWhereClauses(row, wheres)) Object.assign(row, updates);
     },
   };
 
+  return query;
+}
+
+function createDeleteQuery(fake: FakeConsoleDatabase, table: string) {
+  const wheres: WhereClause[] = [];
+  const query = {
+    where: (column: string, operator: string, value: unknown) => {
+      wheres.push({ column, operator, value });
+      return query;
+    },
+    returning: () => query,
+    executeTakeFirst: async () => {
+      const rows = table === 'sites' ? fake.sites : table === 'widgets' ? fake.widgets : null;
+      if (!rows) throw new Error(`Unexpected delete table: ${table}`);
+      const index = rows.findIndex((row) => matchesWhereClauses(row, wheres));
+      if (index < 0) return undefined;
+      const [deleted] = rows.splice(index, 1);
+      if (table === 'sites' && deleted) {
+        fake.widgets = fake.widgets.filter((widget) => widget.site_id !== deleted.id);
+      }
+      return deleted ? { id: deleted.id } : undefined;
+    },
+  };
   return query;
 }
 
@@ -507,8 +531,11 @@ test('console site/widget APIs return JSON 401 without a session before CSRF che
       { method: 'GET', url: '/api/console/sites' },
       { method: 'POST', url: '/api/console/sites', payload: { name: 'No session site' } },
       { method: 'GET', url: `/api/console/sites/${SITE_A}` },
+      { method: 'PATCH', url: `/api/console/sites/${SITE_A}`, payload: { enabled: false } },
+      { method: 'DELETE', url: `/api/console/sites/${SITE_A}` },
       { method: 'GET', url: `/api/console/sites/${SITE_A}/widgets` },
       { method: 'POST', url: `/api/console/sites/${SITE_A}/widgets`, payload: { name: 'No session widget' } },
+      { method: 'DELETE', url: `/api/console/sites/${SITE_A}/widgets/${WIDGET_B}` },
     ] as const) {
       const response = await app.inject(route);
 
@@ -525,7 +552,7 @@ test('console site/widget APIs return JSON 401 without a session before CSRF che
   }
 });
 
-test('console POST routes reject missing CSRF with a valid session and perform no writes', async () => {
+test('console unsafe routes reject missing CSRF with a valid session and perform no writes', async () => {
   const fake = createFakeConsoleDatabase();
   const app = createConsoleApp(fake);
 
@@ -542,14 +569,112 @@ test('console POST routes reject missing CSRF with a valid session and perform n
       headers: { cookie: sessionCookie(TOKEN_A) },
       payload: { name: 'CSRF widget' },
     });
+    const sitePatch = await app.inject({
+      method: 'PATCH',
+      url: `/api/console/sites/${SITE_A}`,
+      headers: { cookie: sessionCookie(TOKEN_A) },
+      payload: { enabled: false },
+    });
+    const siteDelete = await app.inject({
+      method: 'DELETE',
+      url: `/api/console/sites/${SITE_A}`,
+      headers: { cookie: sessionCookie(TOKEN_A) },
+    });
 
     assert.equal(site.statusCode, 403);
     assert.equal(widget.statusCode, 403);
+    assert.equal(sitePatch.statusCode, 403);
+    assert.equal(siteDelete.statusCode, 403);
     assert.deepEqual(site.json(), { error: 'csrf_protection_failed', reason: 'missing_csrf_protection' });
     assert.deepEqual(widget.json(), { error: 'csrf_protection_failed', reason: 'missing_csrf_protection' });
     assert.equal(fake.inserts.length, 0);
     assert.equal(fake.sites.length, 3);
     assert.equal(fake.widgets.length, 1);
+  } finally {
+    await app.close();
+  }
+});
+
+test('console site PATCH and DELETE stay workspace-scoped and cascade owned widgets', async () => {
+  const fake = createFakeConsoleDatabase();
+  const app = createConsoleApp(fake);
+
+  try {
+    const crossWorkspace = await app.inject({
+      method: 'PATCH',
+      url: `/api/console/sites/${SITE_B}`,
+      headers: csrfHeaders(TOKEN_A),
+      payload: { enabled: false },
+    });
+    assert.equal(crossWorkspace.statusCode, 404);
+    assert.equal(fake.sites.find((site) => site.id === SITE_B)?.enabled, true);
+
+    const invalid = await app.inject({
+      method: 'PATCH',
+      url: `/api/console/sites/${SITE_A}`,
+      headers: csrfHeaders(TOKEN_A),
+      payload: { enabled: 'false' },
+    });
+    assert.equal(invalid.statusCode, 400);
+
+    const updated = await app.inject({
+      method: 'PATCH',
+      url: `/api/console/sites/${SITE_A}`,
+      headers: csrfHeaders(TOKEN_A),
+      payload: { name: '  Renamed site  ', enabled: false },
+    });
+    assert.equal(updated.statusCode, 200);
+    assert.equal(updated.json().site.name, 'Renamed site');
+    assert.equal(updated.json().site.enabled, false);
+
+    await app.inject({
+      method: 'POST',
+      url: `/api/console/sites/${SITE_A}/widgets`,
+      headers: csrfHeaders(TOKEN_A),
+      payload: { name: 'Owned widget' },
+    });
+    const deleted = await app.inject({
+      method: 'DELETE',
+      url: `/api/console/sites/${SITE_A}`,
+      headers: csrfHeaders(TOKEN_A),
+    });
+    assert.equal(deleted.statusCode, 204);
+    assert.equal(fake.sites.some((site) => site.id === SITE_A), false);
+    assert.equal(fake.widgets.some((widget) => widget.site_id === SITE_A), false);
+    assert.equal(fake.sites.some((site) => site.id === SITE_B), true);
+  } finally {
+    await app.close();
+  }
+});
+
+test('console widget DELETE requires owned site and exact widget', async () => {
+  const fake = createFakeConsoleDatabase();
+  const app = createConsoleApp(fake);
+
+  try {
+    const created = await app.inject({
+      method: 'POST',
+      url: `/api/console/sites/${SITE_A}/widgets`,
+      headers: csrfHeaders(TOKEN_A),
+      payload: { name: 'Disposable widget' },
+    });
+    const widgetId = created.json().widget.id as string;
+
+    const wrongSite = await app.inject({
+      method: 'DELETE',
+      url: `/api/console/sites/${SITE_B}/widgets/${widgetId}`,
+      headers: csrfHeaders(TOKEN_A),
+    });
+    assert.equal(wrongSite.statusCode, 404);
+    assert.equal(fake.widgets.some((widget) => widget.id === widgetId), true);
+
+    const deleted = await app.inject({
+      method: 'DELETE',
+      url: `/api/console/sites/${SITE_A}/widgets/${widgetId}`,
+      headers: csrfHeaders(TOKEN_A),
+    });
+    assert.equal(deleted.statusCode, 204);
+    assert.equal(fake.widgets.some((widget) => widget.id === widgetId), false);
   } finally {
     await app.close();
   }

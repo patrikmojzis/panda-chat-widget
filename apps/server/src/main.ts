@@ -1,3 +1,8 @@
 import { startServerRuntime } from './server-runtime.ts';
+import { installGracefulShutdown } from './server-process.ts';
 
-await startServerRuntime();
+const runtime = await startServerRuntime();
+
+if (runtime) {
+  installGracefulShutdown(runtime.app);
+}

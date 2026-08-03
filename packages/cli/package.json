@@ -1,0 +1,31 @@
+{
+  "name": "@panda-chat-widget/cli",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Standalone CLI for submitting correlated agent replies to Panda Chat Widget.",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "bin": {
+    "panda-widget": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json --pretty false",
+    "test": "node --test \"test/**/*.test.mjs\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit --pretty false",
+    "check": "pnpm typecheck && pnpm build && pnpm test"
+  }
+}

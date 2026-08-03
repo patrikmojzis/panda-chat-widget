@@ -10,3 +10,7 @@ Current migrations:
 - `0004_widget_panda_connection_placeholder.ts` adds a nullable widget-owned Panda route handle placeholder.
 - `0005_panda_delivery_intents.ts` adds an internal local-only durable intent table for future Panda delivery; it records queued rows only and does not call Panda, Gateway, CLI, or any dispatcher.
 - `0006_panda_delivery_intent_claims.ts` adds a local-only queued-to-claimed intent transition timestamp; it still does not call Panda, Gateway, CLI, or any dispatcher.
+- `0007_public_write_rate_limits.ts` adds shared fixed-window buckets for production public-write rate limiting across server processes.
+- `0008_panda_delivery_intent_replies.ts` adds the terminal `replied` state and timestamp used by authenticated Panda reply ingress.
+- `0009_panda_widget_connections.ts` adds encrypted per-widget Gateway/OAuth metadata and hashed per-widget reply credentials.
+- `0010_panda_gateway_delivery.ts` replaces placeholder routing with leased Gateway delivery, retry, sent, failed, and diagnostics state.

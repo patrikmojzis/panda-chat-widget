@@ -320,7 +320,7 @@ test('POST /api/widgets/:publicKey/visitor-session rate-limit hook can reject be
     database: fake.database,
     publicWriteRateLimit: (input) => {
       rateLimitInputs.push(input);
-      return { allowed: false, reason: 'too_many_requests' };
+      return { allowed: false, reason: 'too_many_requests', retryAfterSeconds: 9 };
     },
   });
 
@@ -333,10 +333,12 @@ test('POST /api/widgets/:publicKey/visitor-session rate-limit hook can reject be
     });
 
     assert.equal(response.statusCode, 429);
+    assert.equal(response.headers['retry-after'], '9');
     assert.deepEqual(response.json(), { error: 'rate_limited', reason: 'too_many_requests' });
     assert.deepEqual(rateLimitInputs, [{
       route: 'visitor_session_create',
       publicKey: DEMO_SEED_DATA.publicWidgetKey,
+      clientAddress: '127.0.0.1',
       visitorKey: VISITOR_KEY_A,
     }]);
     assert.deepEqual(fake.visitorSessionUpserts, []);
@@ -438,7 +440,7 @@ test('visitor session route uses the shared validator without fingerprinting or 
   assert.match(visitorSessionSource, /insertInto\('visitor_sessions'\)/);
   assert.doesNotMatch(
     visitorSessionSource,
-    /user-agent|x-forwarded-for|request\.ip|navigator|fingerprint|hardwareConcurrency|document\.cookie/i,
+    /user-agent|x-forwarded-for|navigator|fingerprint|hardwareConcurrency|document\.cookie/i,
   );
   assert.doesNotMatch(visitorSessionSource, /insertInto\('conversations'\)|insertInto\('messages'\)|EventSource|WebSocket/);
 });

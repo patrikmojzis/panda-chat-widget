@@ -37,6 +37,16 @@ const leaseBeforeImport = captureProperty(globalThis, leaseKey);
 const esm = await import(`../dist/index.js?fresh=${Date.now()}`);
 const classicSource = await readFile(new URL('../dist/panda-chat-widget-loader.js', import.meta.url), 'utf8');
 
+function completeShellHandshake(document) {
+  const iframe = findIframe(document);
+  iframe.fireLoad();
+  document.defaultView.fireMessage({
+    source: iframe.contentWindow,
+    origin: new URL(iframe.attributes.src).origin,
+    data: { type: 'panda-chat-widget:shell-ready', protocolVersion: 1 },
+  });
+}
+
 async function exerciseSameRealmLeaseContention() {
   const globalsBefore = captureTouchedGlobals();
   const clock = createFakeClock();
@@ -77,7 +87,7 @@ async function exerciseSameRealmLeaseContention() {
     const classicPromise = classicWidget.init({ publicKey: 'classic-owner' });
     promises.push(classicPromise);
     assert.equal(document.body.children.length, 1);
-    findIframe(document).fireLoad();
+    completeShellHandshake(document);
     assert.equal((await classicPromise).lifecycle, 'ready');
     classicWidget.destroy();
     assert.equal(document.body.children.length, 0);
@@ -122,7 +132,7 @@ test('built ESM init resolves with the exact committed immutable ready snapshot'
     const initializing = widget.getState();
     assert.equal(initializing.lifecycle, 'initializing');
     assert.equal(Object.hasOwn(initializing, 'error'), false);
-    findIframe(document).fireLoad();
+    completeShellHandshake(document);
     const ready = await promise;
     assert.equal(ready, widget.getState());
     assert.deepEqual(ready, {
@@ -154,8 +164,8 @@ test('built ESM supports simultaneous generations in separate documents', async 
     const secondPromise = secondWidget.init({ publicKey: 'second' });
     promises.push(secondPromise);
 
-    findIframe(firstDocument).fireLoad();
-    findIframe(secondDocument).fireLoad();
+    completeShellHandshake(firstDocument);
+    completeShellHandshake(secondDocument);
     assert.equal((await firstPromise).lifecycle, 'ready');
     assert.equal((await secondPromise).lifecycle, 'ready');
     assert.ok(firstDocument.getElementById('panda-chat-widget-launcher'));

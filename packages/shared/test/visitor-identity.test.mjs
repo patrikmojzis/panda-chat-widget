@@ -19,6 +19,10 @@ test('shared package exports built ESM and declarations for the visitor identity
       types: './dist/visitor-identity.d.ts',
       import: './dist/visitor-identity.js',
     },
+    './widget-protocol': {
+      types: './dist/widget-protocol.d.ts',
+      import: './dist/widget-protocol.js',
+    },
   });
   assert.equal(packageJson.main, './dist/visitor-identity.js');
   assert.equal(packageJson.types, './dist/visitor-identity.d.ts');

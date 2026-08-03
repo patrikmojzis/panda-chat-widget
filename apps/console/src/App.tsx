@@ -3,6 +3,7 @@ import {
   ApiError,
   createSite,
   createWidget,
+  deleteSite,
   getCurrentContext,
   getSite,
   getSetupStatus,
@@ -11,6 +12,7 @@ import {
   login,
   logout,
   setupFirstOwner,
+  updateSite,
   type ConsoleSite,
   type ConsoleWidget,
   type CurrentContext,
@@ -22,6 +24,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Empty, EmptyDescription, EmptyTitle } from '@/components/ui/empty';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -611,15 +614,65 @@ export type SiteDetailState =
 
 function SiteDetailPage({ onNavigate, siteId }: { onNavigate: NavigateHandler; siteId: string }) {
   const [state, setState] = useState<SiteDetailState>({ status: 'loading' });
+  const [siteName, setSiteName] = useState('');
+  const [manageState, setManageState] = useState<SubmitState>('idle');
+  const [deleteOpen, setDeleteOpen] = useState(false);
 
   useEffect(() => {
     let isCurrent = true;
     setState({ status: 'loading' });
     void loadSiteDetailPageState(siteId, { getSite, listWidgets }, () => isCurrent).then((result) => {
-      if (result) setState(result);
+      if (result) {
+        setState(result);
+        if (result.status === 'ready') setSiteName(result.site.name);
+      }
     });
     return () => { isCurrent = false; };
   }, [siteId]);
+
+  async function saveSiteName(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (state.status !== 'ready' || !siteName.trim()) return;
+    setManageState('submitting');
+
+    try {
+      const site = await updateSite(state.site.id, { name: siteName });
+      setState({ ...state, site });
+      setSiteName(site.name);
+      setManageState('idle');
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) setState({ status: 'notFound' });
+      else setManageState('error');
+    }
+  }
+
+  async function toggleSiteEnabled() {
+    if (state.status !== 'ready') return;
+    setManageState('submitting');
+
+    try {
+      const site = await updateSite(state.site.id, { enabled: !state.site.enabled });
+      setState({ ...state, site });
+      setManageState('idle');
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) setState({ status: 'notFound' });
+      else setManageState('error');
+    }
+  }
+
+  async function removeSite() {
+    if (state.status !== 'ready') return;
+    setManageState('submitting');
+
+    try {
+      await deleteSite(state.site.id);
+      onNavigate('/console/sites');
+    } catch (error) {
+      setDeleteOpen(false);
+      if (error instanceof ApiError && error.status === 404) setState({ status: 'notFound' });
+      else setManageState('error');
+    }
+  }
 
   if (state.status === 'loading') {
     return <Card role="status" aria-live="polite"><CardHeader className="space-y-2"><Skeleton className="h-4 w-24" /><Skeleton className="h-6 w-48" /></CardHeader></Card>;
@@ -647,6 +700,45 @@ function SiteDetailPage({ onNavigate, siteId }: { onNavigate: NavigateHandler; s
         }
         titleId="site-detail-title"
       />
+      <Card className="shadow-none" aria-label="Site management">
+        <CardHeader className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <CardTitle className="text-base">Site management</CardTitle>
+            <Badge variant={state.site.enabled ? 'secondary' : 'outline'}>{state.site.enabled ? 'Enabled' : 'Disabled'}</Badge>
+          </div>
+          <CardDescription>Rename, pause, or permanently delete this site and all of its widgets.</CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-4">
+          <form className="flex flex-wrap items-end gap-2" onSubmit={saveSiteName} aria-busy={manageState === 'submitting'}>
+            <div className="grid min-w-0 flex-1 basis-56 gap-2">
+              <Label htmlFor="site-detail-name">Site name</Label>
+              <Input id="site-detail-name" value={siteName} onChange={(event) => setSiteName(event.currentTarget.value)} disabled={manageState === 'submitting'} />
+            </div>
+            <Button type="submit" disabled={manageState === 'submitting' || !siteName.trim()}>Save name</Button>
+          </form>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" type="button" onClick={() => void toggleSiteEnabled()} disabled={manageState === 'submitting'}>
+              {state.site.enabled ? 'Disable site' : 'Enable site'}
+            </Button>
+            <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+              <DialogTrigger asChild><Button variant="destructive" type="button" disabled={manageState === 'submitting'}>Delete site</Button></DialogTrigger>
+              <DialogContent>
+                <DialogHeader>
+                  <DialogTitle>Delete {state.site.name}?</DialogTitle>
+                  <DialogDescription>This permanently deletes the site, its widgets, domains, conversations, and messages. This cannot be undone.</DialogDescription>
+                </DialogHeader>
+                <DialogFooter>
+                  <DialogClose asChild><Button variant="outline" type="button" disabled={manageState === 'submitting'}>Cancel</Button></DialogClose>
+                  <Button variant="destructive" type="button" onClick={() => void removeSite()} disabled={manageState === 'submitting'}>
+                    {manageState === 'submitting' ? <><Spinner /> Deleting…</> : 'Delete site permanently'}
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+          </div>
+          <FormStatus id="site-manage-error" state={manageState} error="Site could not be updated. Try again." />
+        </CardContent>
+      </Card>
       {state.widgets.length === 0 ? (
         <Empty><EmptyTitle>No widgets yet</EmptyTitle><EmptyDescription>Create a widget for this site to generate its public key.</EmptyDescription><Button variant="secondary" onClick={() => onNavigate(`/console/sites/${state.site.id}/widgets/new`)}>Create widget</Button></Empty>
       ) : (
@@ -655,6 +747,7 @@ function SiteDetailPage({ onNavigate, siteId }: { onNavigate: NavigateHandler; s
             <button className={`flex min-w-0 w-full items-center gap-3 p-4 text-left transition-colors hover:bg-muted/60 ${i < state.widgets.length - 1 ? 'border-b' : ''}`} key={widget.id} type="button" onClick={() => onNavigate(`/console/sites/${state.site.id}/widgets/${widget.id}`)}>
               <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted" aria-hidden="true"><Sparkles className="size-4" /></span>
               <span className="min-w-0 flex-1"><strong className="block break-words text-sm font-medium">{widget.name}</strong><code className="block truncate text-xs text-muted-foreground">{widget.publicKey}</code></span>
+              <Badge variant={widget.enabled ? 'secondary' : 'outline'}>{widget.enabled ? 'Enabled' : 'Disabled'}</Badge>
               <ArrowRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             </button>
           ))}

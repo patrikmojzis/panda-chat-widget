@@ -1,3 +1,23 @@
+class FakeStyleDeclaration {
+  constructor() {
+    this.values = {};
+  }
+
+  setProperty(name, value) {
+    this.values[name] = String(value);
+  }
+
+  removeProperty(name) {
+    const previous = this.values[name] ?? '';
+    delete this.values[name];
+    return previous;
+  }
+
+  getPropertyValue(name) {
+    return this.values[name] ?? '';
+  }
+}
+
 export class FakeElement {
   constructor(tagName) {
     this.tagName = tagName;
@@ -6,9 +26,13 @@ export class FakeElement {
     this.hidden = false;
     this.textContent = '';
     this.attributes = {};
+    this.style = new FakeStyleDeclaration();
     this.children = [];
     this.parentNode = null;
     this._listeners = {};
+    this.contentWindow = tagName === 'iframe' ? new FakeWindow() : null;
+    this._capturedPointers = new Set();
+    this._bounds = { left: 0, top: 0, width: 480, height: 704 };
   }
 
   setAttribute(name, value) {
@@ -47,13 +71,25 @@ export class FakeElement {
     if (index >= 0) listeners.splice(index, 1);
   }
 
-  fire(type) {
-    for (const handler of [...(this._listeners[type] ?? [])]) handler();
+  fire(type, event = {}) {
+    for (const handler of [...(this._listeners[type] ?? [])]) handler(event);
   }
 
   click() { this.fire('click'); }
   fireLoad() { this.fire('load'); }
   fireError() { this.fire('error'); }
+
+  setPointerCapture(pointerId) { this._capturedPointers.add(pointerId); }
+  hasPointerCapture(pointerId) { return this._capturedPointers.has(pointerId); }
+  releasePointerCapture(pointerId) { this._capturedPointers.delete(pointerId); }
+
+  setBoundingClientRect(bounds) {
+    this._bounds = { ...this._bounds, ...bounds };
+  }
+
+  getBoundingClientRect() {
+    return { ...this._bounds };
+  }
 
   getElementById(id) {
     if (this.id === id) return this;
@@ -70,12 +106,50 @@ export class FakeElement {
   }
 }
 
+export class FakeWindow {
+  constructor() {
+    this._listeners = {};
+    this.messages = [];
+    this.innerWidth = 1280;
+    this.innerHeight = 800;
+  }
+
+  addEventListener(type, handler) {
+    (this._listeners[type] ??= []).push(handler);
+  }
+
+  removeEventListener(type, handler) {
+    const listeners = this._listeners[type];
+    if (!listeners) return;
+    const index = listeners.indexOf(handler);
+    if (index >= 0) listeners.splice(index, 1);
+  }
+
+  postMessage(message, targetOrigin) {
+    this.messages.push({ message, targetOrigin });
+  }
+
+  fireMessage(event) {
+    for (const handler of [...(this._listeners.message ?? [])]) handler(event);
+  }
+
+  fire(type, event = {}) {
+    for (const handler of [...(this._listeners[type] ?? [])]) handler(event);
+  }
+
+  countListeners() {
+    return Object.values(this._listeners).reduce((count, listeners) => count + listeners.length, 0);
+  }
+}
+
 export function createFakeDocument(origin = 'https://host.example', attributes = {}) {
   const head = new FakeElement('head');
   const body = new FakeElement('body');
+  const defaultView = new FakeWindow();
   const document = {
     body,
     head,
+    defaultView,
     location: { origin },
     currentScript: createScript(attributes),
     createElement(tagName) { return new FakeElement(tagName); },

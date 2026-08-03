@@ -47,6 +47,92 @@ test('streamVisitorMessageEvents writes catch-up before live events and cleans u
   assert.doesNotMatch(chunks.join(''), /Other conversation|After close/);
 });
 
+test('streamVisitorMessageEvents polls the durable ledger, orders messages, and deduplicates local events', async () => {
+  const messageEvents = createConversationMessageEventEmitter();
+  const chunks: string[] = [];
+  const request = createFakeStreamRequest();
+  const afterSeqs: number[] = [];
+  let pollCount = 0;
+
+  streamVisitorMessageEvents({
+    conversationId: 'conversation-a',
+    initialMessages: [message({ id: 'message-1', conversationId: 'conversation-a', seq: 1, body: 'Initial' })],
+    messageEvents,
+    response: { write: (chunk) => chunks.push(chunk) },
+    request,
+    pollIntervalMs: 5,
+    readMessages: async (afterSeq) => {
+      afterSeqs.push(afterSeq);
+      pollCount += 1;
+
+      return pollCount === 1
+        ? [
+            message({ id: 'message-3', conversationId: 'conversation-a', seq: 3, body: 'Third' }),
+            message({ id: 'message-2', conversationId: 'conversation-a', seq: 2, body: 'Second' }),
+          ]
+        : [];
+    },
+  });
+
+  messageEvents.emit(message({ id: 'message-2-local', conversationId: 'conversation-a', seq: 2, body: 'Second local' }));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  request.emit('close');
+
+  const events = parseServerSentEvents(chunks.join(''));
+  assert.deepEqual(events.map((event) => (event.data as { message: { seq: number } }).message.seq), [1, 2, 3]);
+  assert.deepEqual(afterSeqs.slice(0, 2), [2, 3]);
+});
+
+test('streamVisitorMessageEvents survives polling failures and stops polling after close', async () => {
+  const request = createFakeStreamRequest();
+  let polls = 0;
+
+  streamVisitorMessageEvents({
+    conversationId: 'conversation-a',
+    initialMessages: [],
+    messageEvents: createConversationMessageEventEmitter(),
+    response: { write: () => undefined },
+    request,
+    pollIntervalMs: 5,
+    readMessages: async () => {
+      polls += 1;
+      throw new Error('temporary database failure');
+    },
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  request.emit('aborted');
+  const pollsAtClose = polls;
+  await new Promise((resolve) => setTimeout(resolve, 15));
+
+  assert.ok(pollsAtClose > 0);
+  assert.equal(polls, pollsAtClose);
+});
+
+test('streamVisitorMessageEvents preserves the reconnect cursor when initial catch-up is empty', async () => {
+  const request = createFakeStreamRequest();
+  const afterSeqs: number[] = [];
+
+  streamVisitorMessageEvents({
+    conversationId: 'conversation-a',
+    initialMessages: [],
+    afterSeq: 42,
+    messageEvents: createConversationMessageEventEmitter(),
+    response: { write: () => undefined },
+    request,
+    pollIntervalMs: 5,
+    readMessages: async (afterSeq) => {
+      afterSeqs.push(afterSeq);
+      return [];
+    },
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 12));
+  request.emit('close');
+
+  assert.equal(afterSeqs[0], 42);
+});
+
 test('serializeVisitorMessageEvents emits a ready event when no catch-up messages exist', () => {
   assert.deepEqual(parseServerSentEvents(serializeVisitorMessageEvents([])), [{ event: 'ready', data: {} }]);
 });

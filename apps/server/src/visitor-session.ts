@@ -92,11 +92,12 @@ export function registerVisitorSessionRoutes(app: FastifyInstance, options: Visi
     const rateLimit = await options.publicWriteRateLimit({
       route: 'visitor_session_create',
       publicKey: widgetLookup.widget.publicKey,
+      clientAddress: request.ip,
       visitorKey: visitorKey.visitorKey,
     });
 
     if (!rateLimit.allowed) {
-      return reply.status(429).send(toRateLimitErrorResponse(rateLimit));
+      return reply.header('retry-after', String(rateLimit.retryAfterSeconds)).status(429).send(toRateLimitErrorResponse(rateLimit));
     }
 
     const visitorSession = await getOrCreateVisitorSession(options.database, {

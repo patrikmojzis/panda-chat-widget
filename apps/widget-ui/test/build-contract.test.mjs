@@ -16,6 +16,7 @@ const publicKeySource = await readFile(new URL('../src/widget-public-key.ts', im
 const bootstrapSource = await readFile(new URL('../src/widget-bootstrap.ts', import.meta.url), 'utf8');
 const themeSource = await readFile(new URL('../src/widget-theme.ts', import.meta.url), 'utf8');
 const chatSource = await readFile(new URL('../src/widget-chat.ts', import.meta.url), 'utf8');
+const handshakeSource = await readFile(new URL('../src/widget-shell-handshake.ts', import.meta.url), 'utf8');
 const widgetVisitorIdentitySource = await readFile(new URL('../src/widget-visitor-identity.ts', import.meta.url), 'utf8');
 const sharedVisitorIdentity = await import('@panda-chat-widget/shared');
 const ownerOnlyLocalDeliveryPattern = /localDelivery|nextLocalReplyCandidate|nextLocalReplyTarget|replyTarget|targetIntentId|queuedIntentCount|lastQueuedAt|claimedIntentCount|lastClaimedAt|appliedLocalReplyCount|lastAppliedLocalReplyAt/i;
@@ -118,6 +119,7 @@ test('widget UI package exposes real Vite scripts and dependencies', () => {
   assert.equal(packageJson.scripts.dev, 'vite --host 127.0.0.1');
   assert.equal(packageJson.scripts.build, 'rm -rf dist && tsc -p tsconfig.json --noEmit --pretty false && vite build');
   assert.equal(packageJson.dependencies['@panda-chat-widget/shared'], 'workspace:*');
+  assert.equal(packageJson.dependencies['react-markdown'], '^10.1.0');
   assert.equal(packageJson.scripts.test, 'node --test "test/**/*.test.mjs"');
   assert.equal(packageJson.dependencies.react.startsWith('^'), true);
   assert.equal(packageJson.dependencies['react-dom'].startsWith('^'), true);
@@ -133,7 +135,7 @@ test('widget UI has a Vite HTML entry and React render root', () => {
   assert.match(mainSource, /bootstrapBaseHref = window\.location\.href/);
   assert.match(mainSource, /createRoot\(rootElement\)\.render/);
   assert.match(mainSource, /<StrictMode>/);
-  assert.match(mainSource, /<App widgetPublicKey=\{widgetPublicKey\} bootstrapBaseHref=\{bootstrapBaseHref\} \/>/);
+  assert.match(mainSource, /<App[\s\S]*widgetPublicKey=\{widgetPublicKey\}[\s\S]*bootstrapBaseHref=\{bootstrapBaseHref\}[\s\S]*\/>/);
 });
 
 test('widget UI renders bootstrap states through focused chat presentation components', () => {
@@ -150,7 +152,7 @@ test('widget UI renders bootstrap states through focused chat presentation compo
   assert.match(appSource, /Starting chat/);
   assert.match(appSource, /<WidgetHeader assistantName=\{assistant\.displayName\} \/>/);
   assert.match(appSource, /<WidgetEmptyConversation title=\{welcomeTitle\} subtitle=\{welcomeSubtitle\} \/>/);
-  assert.match(appSource, /<WidgetMessageList assistantName=\{assistantName\} messages=\{chatState\.messageState\.messages\} \/>/);
+  assert.match(appSource, /<WidgetMessageList[\s\S]*assistantName=\{assistantName\}[\s\S]*messages=\{chatState\.messageState\.messages\}[\s\S]*showTyping=\{isAgentReplyPending\}[\s\S]*\/>/);
   assert.match(appSource, /<WidgetComposer/);
   assert.match(viewSource, /function WidgetHeader/);
   assert.match(viewSource, /function WidgetEmptyConversation/);
@@ -169,6 +171,17 @@ ${viewSource}
 ${composerSource}
 ${bootstrapSource}
 ${chatSource}`, ownerOnlyLocalDeliveryPattern);
+});
+
+test('widget shell installs the shared exact-origin handshake before render and signals after commit', () => {
+  assert.match(mainSource, /installWidgetShellHandshake\(window\)/);
+  assert.match(mainSource, /onShellReady=\{shellHandshake\.markShellReady\}/);
+  assert.match(appSource, /useLayoutEffect\(\(\) => \{\s*onShellReady\?\.\(\);/);
+  assert.match(handshakeSource, /pendingProtocolEvent/);
+  assert.match(handshakeSource, /event\.source !== targetWindow\.parent/);
+  assert.match(handshakeSource, /isPandaChatWidgetHandshake\(event\.data\)/);
+  assert.match(handshakeSource, /targetOrigin: event\.origin/);
+  assert.doesNotMatch(handshakeSource, /targetOrigin:\s*['"]\*['"]/);
 });
 
 
@@ -259,11 +272,41 @@ test('chat presentation follows the SalesPanda message and composer hierarchy', 
   const assistantRule = stylesSource.match(/\.widget-chat__message\[data-sender="agent"\],[\s\S]*?\n\}/)?.[0] ?? '';
   assert.match(assistantRule, /align-self: stretch;/);
   assert.doesNotMatch(assistantRule, /background|border-radius|padding/);
-  assert.match(stylesSource, /\.widget-chat__message p \{[\s\S]*overflow-wrap: anywhere;[\s\S]*white-space: pre-wrap;/);
+  assert.match(viewSource, /import Markdown, \{ type Components \} from 'react-markdown'/);
+  assert.match(viewSource, /<Markdown components=\{markdownComponents\} skipHtml>\{message\.body\}<\/Markdown>/);
+  assert.match(viewSource, /target="_blank" rel="noreferrer noopener"/);
+  assert.match(stylesSource, /\.widget-chat__message-content \{[\s\S]*overflow-wrap: anywhere;[\s\S]*font-size: 14px;/);
+  assert.match(stylesSource, /\.widget-chat__message-content p \{[\s\S]*white-space: pre-wrap;/);
+  assert.match(stylesSource, /\.widget-chat__message-content (?:ul|h1|pre|code)/);
   assert.match(viewSource, /className="widget-chat__composer-control"/);
   assert.match(viewSource, /className="widget-chat__composer-footer"/);
   assert.match(viewSource, /placeholder="Ask, search, or chat…"/);
   assert.doesNotMatch(`${appSource}\n${viewSource}\n${stylesSource}`, /dangerouslySetInnerHTML|innerHTML|insertAdjacentHTML|cssText|url\(/);
+});
+
+test('agent reply pending state drives an accessible SalesPanda-style typing bloom', () => {
+  const { isWidgetAgentReplyPending } = loadModule(compiledChatModule);
+
+  assert.equal(isWidgetAgentReplyPending([]), false);
+  assert.equal(isWidgetAgentReplyPending([sampleMessage({ sender: 'agent' })]), false);
+  assert.equal(isWidgetAgentReplyPending([
+    sampleMessage({ id: 'visitor-1', seq: 1, sender: 'visitor' }),
+  ]), true);
+  assert.equal(isWidgetAgentReplyPending([
+    sampleMessage({ id: 'visitor-1', seq: 1, sender: 'visitor' }),
+    sampleMessage({ id: 'agent-1', seq: 2, sender: 'agent' }),
+  ]), false);
+  assert.equal(isWidgetAgentReplyPending([
+    sampleMessage({ id: 'visitor-1', seq: 1, sender: 'visitor' }),
+    sampleMessage({ id: 'system-1', seq: 2, sender: 'system' }),
+  ]), false);
+
+  assert.match(appSource, /const isAgentReplyPending = isWidgetAgentReplyPending\(chatState\.messageState\.messages\);/);
+  assert.match(viewSource, /showTyping \? \([\s\S]*<WidgetTypingIndicator assistantName=\{assistantName\} \/>[\s\S]*\) : null/);
+  assert.match(viewSource, /role="status" aria-label=\{`\$\{assistantName\} is typing`\}/);
+  assert.match(stylesSource, /\.widget-chat__typing-bloom \{[\s\S]*animation: widget-typing-bloom/);
+  assert.match(stylesSource, /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*\.widget-chat__typing-bloom \{[\s\S]*animation: none;/);
+  assert.doesNotMatch(`${appSource}\n${viewSource}`, /SpeechToText|voice input|ContextSearch|ChatContexts/);
 });
 
 

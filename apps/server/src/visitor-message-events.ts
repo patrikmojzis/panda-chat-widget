@@ -26,7 +26,12 @@ export type StreamVisitorMessageEventsInput = {
   messageEvents: ConversationMessageEventEmitter;
   response: VisitorMessageEventStreamResponse;
   request: VisitorMessageEventStreamRequest;
+  afterSeq?: number;
+  readMessages?: (afterSeq: number) => Promise<ConversationMessage[]>;
+  pollIntervalMs?: number;
 };
+
+const DEFAULT_DATABASE_POLL_INTERVAL_MS = 1_000;
 
 export function shouldOpenLiveVisitorMessageEventStream(acceptHeader: string | string[] | undefined): boolean {
   const headerValue = Array.isArray(acceptHeader) ? acceptHeader.join(',') : (acceptHeader ?? '');
@@ -36,11 +41,42 @@ export function shouldOpenLiveVisitorMessageEventStream(acceptHeader: string | s
 
 export function streamVisitorMessageEvents(input: StreamVisitorMessageEventsInput): ConversationMessageEventSubscription {
   input.response.write(serializeVisitorMessageEvents(input.initialMessages));
+  let latestSeq = input.initialMessages.reduce(
+    (latest, message) => Math.max(latest, message.seq),
+    input.afterSeq ?? 0,
+  );
+  let closed = false;
+  let pollInFlight = false;
+
+  const writeMessage = (message: ConversationMessage) => {
+    if (closed || message.seq <= latestSeq) return;
+
+    latestSeq = message.seq;
+    input.response.write(serializeServerSentEvent({ event: 'message', data: { message } }));
+  };
 
   const subscription = input.messageEvents.subscribe(input.conversationId, (event) => {
-    input.response.write(serializeServerSentEvent({ event: event.event, data: { message: event.message } }));
+    writeMessage(event.message);
   });
-  let closed = false;
+  const pollTimer = input.readMessages
+    ? setInterval(() => {
+        if (closed || pollInFlight) return;
+
+        pollInFlight = true;
+        void input.readMessages?.(latestSeq)
+          .then((messages) => {
+            for (const message of [...messages].sort((left, right) => left.seq - right.seq)) {
+              writeMessage(message);
+            }
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            pollInFlight = false;
+          });
+      }, input.pollIntervalMs ?? DEFAULT_DATABASE_POLL_INTERVAL_MS)
+    : undefined;
+
+  pollTimer?.unref();
 
   const close = () => {
     if (closed) {
@@ -49,6 +85,7 @@ export function streamVisitorMessageEvents(input: StreamVisitorMessageEventsInpu
 
     closed = true;
     subscription.close();
+    if (pollTimer) clearInterval(pollTimer);
   };
 
   input.request.on('aborted', close);

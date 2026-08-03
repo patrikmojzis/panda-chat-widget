@@ -1,0 +1,12 @@
+.git
+.github
+.idea
+.cache
+.pnpm-store
+node_modules
+**/node_modules
+**/dist
+*.log
+.env
+.env.*
+!.env.production.example

@@ -16,6 +16,10 @@
     ".": {
       "types": "./dist/visitor-identity.d.ts",
       "import": "./dist/visitor-identity.js"
+    },
+    "./widget-protocol": {
+      "types": "./dist/widget-protocol.d.ts",
+      "import": "./dist/widget-protocol.js"
     }
   },
   "files": [
