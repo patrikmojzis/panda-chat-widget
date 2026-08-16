@@ -19,10 +19,10 @@ test('managed PostgreSQL connections verify the configured CA certificate', () =
   const caCertificate = '-----BEGIN CERTIFICATE-----\nmanaged-ca\n-----END CERTIFICATE-----\n';
 
   assert.deepEqual(createPostgresPoolConfig({
-    url: 'postgresql://user:pass@db.example.test:25060/widget?sslmode=require',
+    url: 'postgresql://user:pass@db.example.test:25060/widget?sslmode=require&application_name=widget',
     caCertificate,
   }), {
-    connectionString: 'postgresql://user:pass@db.example.test:25060/widget?sslmode=require',
+    connectionString: 'postgresql://user:pass@db.example.test:25060/widget?application_name=widget',
     ssl: { ca: caCertificate, rejectUnauthorized: true },
   });
 });
