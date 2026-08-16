@@ -3,6 +3,7 @@ import { parsePandaGatewayCredentialsMasterKey } from './panda-connection-crypto
 
 export type DatabaseConfig = {
   url: string;
+  caCertificate: string | null;
 };
 
 export type AuthConfig = {
@@ -68,7 +69,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
 export function loadDatabaseConfig(env: NodeJS.ProcessEnv = process.env): DatabaseConfig {
   return {
     url: parseDatabaseUrl(env.DATABASE_URL),
+    caCertificate: parseDatabaseCaCertificate(env.DATABASE_CA_CERT),
   };
+}
+
+function parseDatabaseCaCertificate(value: string | undefined): string | null {
+  if (value === undefined) return null;
+
+  const certificate = value.trim();
+  if (
+    !certificate.startsWith('-----BEGIN CERTIFICATE-----') ||
+    !certificate.endsWith('-----END CERTIFICATE-----')
+  ) {
+    throw new Error('Invalid DATABASE_CA_CERT: expected a PEM certificate');
+  }
+
+  return `${certificate}\n`;
 }
 
 function parsePublicAppOrigin(value: string | undefined, domain: string | undefined, nodeEnv: string | undefined): string | null {

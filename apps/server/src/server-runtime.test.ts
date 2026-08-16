@@ -55,7 +55,10 @@ test('server runtime creates one DB client, injects it into buildApp, and closes
       publicWriteRateLimit: { maxRequests: 10, windowMs: 1_000 },
       trustProxy: true,
     }),
-    loadDatabaseConfig: () => ({ url: 'postgresql://user:pass@127.0.0.1:5432/widget' }),
+    loadDatabaseConfig: () => ({
+      url: 'postgresql://user:pass@127.0.0.1:5432/widget',
+      caCertificate: null,
+    }),
     createDatabase: () => database,
     buildApp: (options) => {
       buildOptions = options;
@@ -107,7 +110,10 @@ test('server runtime closes the DB-backed app and sets exit code when listen fai
       publicWriteRateLimit: { maxRequests: 60, windowMs: 60_000 },
       trustProxy: false,
     }),
-    loadDatabaseConfig: () => ({ url: 'postgresql://user:pass@127.0.0.1:5432/widget' }),
+    loadDatabaseConfig: () => ({
+      url: 'postgresql://user:pass@127.0.0.1:5432/widget',
+      caCertificate: null,
+    }),
     createDatabase: () => database,
     buildApp: () => app,
     listen: async () => {
