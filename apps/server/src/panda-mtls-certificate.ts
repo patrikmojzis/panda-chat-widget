@@ -92,8 +92,8 @@ export async function generatePandaMtlsCredential(input: {
     ],
   });
 
-  const caCertificatePem = caCertificate.toString('pem');
-  const certificateChainPem = clientCertificate.toString('pem');
+  const caCertificatePem = normalizePem(caCertificate.toString('pem'));
+  const certificateChainPem = normalizePem(clientCertificate.toString('pem'));
   const privateKeyPem = toPem(
     'PRIVATE KEY',
     Buffer.from(await webcrypto.subtle.exportKey('pkcs8', clientKeys.privateKey)),
@@ -134,4 +134,8 @@ function normalizeFingerprint(value: string): string {
 function toPem(label: string, der: Buffer): string {
   const body = der.toString('base64').match(/.{1,64}/g)?.join('\n') ?? '';
   return `-----BEGIN ${label}-----\n${body}\n-----END ${label}-----\n`;
+}
+
+function normalizePem(value: string): string {
+  return `${value.replace(/\n+$/, '')}\n`;
 }

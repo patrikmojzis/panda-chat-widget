@@ -752,7 +752,7 @@ export function WidgetSettingsPage({
                     </Dialog>
                   </div>
                 ) : null}
-                <FormStatus id="widget-mtls-error" state={mtlsSubmitState} error="mTLS operation failed. Check the proxy client-CA configuration and try the certificate test again." />
+                <FormStatus id="widget-mtls-error" state={mtlsSubmitState} error="mTLS operation failed. Retry the operation; certificate tests also require the proxy to trust the pending CA." />
               </section>
               {pandaConnection.lastTestedAt ? <p className="text-xs text-muted-foreground">Last tested {formatDate(pandaConnection.lastTestedAt)}{pandaConnection.lastTestErrorCode ? ` · ${pandaConnection.lastTestErrorCode}` : ''}</p> : null}
               {oneTimeReplyToken && pandaConnection.replyApiUrl ? (

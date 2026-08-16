@@ -127,9 +127,10 @@ function isPandaMtlsCredentialBundle(value: unknown): value is PandaMtlsCredenti
 }
 
 function isPem(value: unknown, label: string): value is string {
+  const footer = `-----END ${label}-----`;
   return typeof value === 'string' &&
     value.startsWith(`-----BEGIN ${label}-----\n`) &&
-    value.endsWith(`-----END ${label}-----\n`) &&
+    (value.endsWith(footer) || value.endsWith(`${footer}\n`)) &&
     value.length <= 32_768;
 }
 

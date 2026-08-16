@@ -11,6 +11,7 @@ import {
   generatePandaMtlsCredential,
   pandaMtlsBundleFingerprint,
 } from './panda-mtls-certificate.ts';
+import { createPandaConnectionCrypto } from './panda-connection-crypto.ts';
 
 const NOW = new Date('2026-08-16T12:00:00.000Z');
 
@@ -54,4 +55,26 @@ test('generated Panda mTLS credentials are unique', async () => {
   assert.notEqual(first.clientFingerprintSha256, second.clientFingerprintSha256);
   assert.notEqual(first.caFingerprintSha256, second.caFingerprintSha256);
   assert.notEqual(pandaMtlsBundleFingerprint(first.bundle), pandaMtlsBundleFingerprint(second.bundle));
+});
+
+test('generated Panda mTLS credentials survive encrypted storage', async () => {
+  const generated = await generatePandaMtlsCredential({
+    credentialId: 'credential-round-trip',
+    widgetId: 'widget-round-trip',
+    now: NOW,
+  });
+  const crypto = createPandaConnectionCrypto(Buffer.alloc(32, 7));
+  const envelope = crypto.encryptMtlsCredential(
+    generated.bundle,
+    'widget-round-trip',
+    'credential-round-trip',
+  );
+
+  assert.equal(generated.bundle.caCertificatePem.endsWith('\n'), true);
+  assert.equal(generated.bundle.certificateChainPem.endsWith('\n'), true);
+  assert.equal(generated.bundle.privateKeyPem.endsWith('\n'), true);
+  assert.deepEqual(
+    crypto.decryptMtlsCredential(envelope, 'widget-round-trip', 'credential-round-trip'),
+    generated.bundle,
+  );
 });

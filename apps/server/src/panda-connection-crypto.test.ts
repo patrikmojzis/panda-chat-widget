@@ -60,6 +60,21 @@ test('Panda Gateway mTLS bundles are encrypted with purpose, widget, and credent
   );
 });
 
+test('stored mTLS certificates without a final newline remain decryptable', () => {
+  const crypto = createPandaConnectionCrypto(Buffer.alloc(32, 6));
+  const bundle = {
+    caCertificatePem: '-----BEGIN CERTIFICATE-----\nY2E=\n-----END CERTIFICATE-----',
+    certificateChainPem: '-----BEGIN CERTIFICATE-----\nbGVhZg==\n-----END CERTIFICATE-----',
+    privateKeyPem: '-----BEGIN PRIVATE KEY-----\na2V5\n-----END PRIVATE KEY-----\n',
+  };
+  const envelope = crypto.encryptMtlsCredential(bundle, 'widget-existing', 'credential-existing');
+
+  assert.deepEqual(
+    crypto.decryptMtlsCredential(envelope, 'widget-existing', 'credential-existing'),
+    bundle,
+  );
+});
+
 test('per-widget reply tokens are random, prefixed, and represented by stable hashes', () => {
   const crypto = createPandaConnectionCrypto(Buffer.alloc(32, 3));
   const first = crypto.generateReplyToken();
