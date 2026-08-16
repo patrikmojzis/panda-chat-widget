@@ -1,6 +1,7 @@
 import { Kysely, PostgresDialect } from 'kysely';
 import type { ColumnType, Generated, Transaction } from 'kysely';
 import { Pool } from 'pg';
+import type { PoolConfig } from 'pg';
 
 import type { DatabaseConfig } from './config.ts';
 
@@ -186,11 +187,20 @@ export type DatabaseClient = Kysely<DatabaseSchema>;
 export type DatabaseExecutor = DatabaseClient | Transaction<DatabaseSchema>;
 
 export function createDatabase(config: DatabaseConfig): DatabaseClient {
-  const pool = new Pool({ connectionString: config.url });
+  const pool = new Pool(createPostgresPoolConfig(config));
 
   return new Kysely<DatabaseSchema>({
     dialect: new PostgresDialect({ pool }),
   });
+}
+
+export function createPostgresPoolConfig(config: DatabaseConfig): PoolConfig {
+  return {
+    connectionString: config.url,
+    ...(config.caCertificate
+      ? { ssl: { ca: config.caCertificate, rejectUnauthorized: true } }
+      : {}),
+  };
 }
 
 export async function closeDatabase(database: DatabaseClient): Promise<void> {

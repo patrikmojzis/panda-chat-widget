@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { loadDatabaseConfig } from './config.ts';
-import { closeDatabase, createDatabase } from './db.ts';
+import { closeDatabase, createDatabase, createPostgresPoolConfig } from './db.ts';
 
 test('createDatabase builds a Kysely client from explicit config without connecting the server', async () => {
   const database = createDatabase(loadDatabaseConfig({}));
@@ -13,4 +13,16 @@ test('createDatabase builds a Kysely client from explicit config without connect
   } finally {
     await closeDatabase(database);
   }
+});
+
+test('managed PostgreSQL connections verify the configured CA certificate', () => {
+  const caCertificate = '-----BEGIN CERTIFICATE-----\nmanaged-ca\n-----END CERTIFICATE-----\n';
+
+  assert.deepEqual(createPostgresPoolConfig({
+    url: 'postgresql://user:pass@db.example.test:25060/widget?sslmode=require',
+    caCertificate,
+  }), {
+    connectionString: 'postgresql://user:pass@db.example.test:25060/widget?sslmode=require',
+    ssl: { ca: caCertificate, rejectUnauthorized: true },
+  });
 });
