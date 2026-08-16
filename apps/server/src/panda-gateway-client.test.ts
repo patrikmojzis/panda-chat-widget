@@ -48,11 +48,11 @@ test('Gateway address validation rejects private, metadata, reserved, mixed, and
   );
 });
 
-test('Gateway client sends exact OAuth and wake event contracts', async () => {
-  const requests: Array<{ url: URL; headers: Record<string, string>; body: string }> = [];
+test('Gateway client sends exact OAuth, mTLS, and wake event contracts', async () => {
+  const requests: Array<{ url: URL; headers: Record<string, string>; body: string; clientTls: unknown }> = [];
   const client = createPandaGatewayClient({
     request: async (input) => {
-      requests.push({ url: input.url, headers: input.headers, body: input.body });
+      requests.push({ url: input.url, headers: input.headers, body: input.body, clientTls: input.clientTls });
       return requests.length === 1
         ? { statusCode: 200, headers: {}, body: { access_token: 'access-1', token_type: 'Bearer', expires_in: 900 } }
         : { statusCode: 202, headers: {}, body: { ok: true, accepted: true, eventId: 'event-1', delivery: 'wake' } };
@@ -63,9 +63,21 @@ test('Gateway client sends exact OAuth and wake event contracts', async () => {
     gatewayBaseUrl: 'https://panda.example.com/gateway',
     clientId: 'widget-client',
     clientSecret: 'widget-secret',
+    clientTls: {
+      origin: 'https://panda.example.com',
+      certificateChainPem: 'client certificate',
+      privateKeyPem: 'private key',
+    },
   });
   const sent = await client.sendEvent(
-    { gatewayBaseUrl: 'https://panda.example.com/gateway' },
+    {
+      gatewayBaseUrl: 'https://panda.example.com/gateway',
+      clientTls: {
+        origin: 'https://panda.example.com',
+        certificateChainPem: 'client certificate',
+        privateKeyPem: 'private key',
+      },
+    },
     token.accessToken,
     {
       type: 'chat.widget.message',
@@ -79,8 +91,14 @@ test('Gateway client sends exact OAuth and wake event contracts', async () => {
   assert.deepEqual(token, { accessToken: 'access-1', expiresIn: 900 });
   assert.deepEqual(sent, { eventId: 'event-1', replayed: false });
   assert.equal(requests[0]?.url.href, 'https://panda.example.com/gateway/oauth/token');
+  assert.deepEqual(requests[0]?.clientTls, {
+    origin: 'https://panda.example.com',
+    certificateChainPem: 'client certificate',
+    privateKeyPem: 'private key',
+  });
   assert.match(requests[0]?.body ?? '', /grant_type=client_credentials/);
   assert.equal(requests[1]?.url.href, 'https://panda.example.com/gateway/v1/events');
+  assert.deepEqual(requests[1]?.clientTls, requests[0]?.clientTls);
   assert.equal(requests[1]?.headers.authorization, 'Bearer access-1');
   assert.equal(requests[1]?.headers['idempotency-key'], 'panda-chat-widget-v1:intent-1');
   assert.deepEqual(JSON.parse(requests[1]?.body ?? '{}'), {
@@ -120,6 +138,30 @@ test('Gateway clients reject redirects and revalidate DNS on every request', asy
     (error) => error instanceof PandaGatewayRequestError && error.code === 'gateway_private_address',
   );
   assert.equal(resolution, 2);
+});
+
+test('Gateway client never forwards an mTLS identity outside its exact origin', async () => {
+  let requests = 0;
+  const client = createPandaGatewayClient({
+    request: async () => {
+      requests += 1;
+      return { statusCode: 200, headers: {}, body: { access_token: 'token', token_type: 'Bearer', expires_in: 60 } };
+    },
+  });
+  await assert.rejects(
+    () => client.acquireAccessToken({
+      gatewayBaseUrl: 'https://panda.example.com/gateway',
+      clientId: 'client',
+      clientSecret: 'secret',
+      clientTls: {
+        origin: 'https://other.example.com',
+        certificateChainPem: 'client certificate',
+        privateKeyPem: 'private key',
+      },
+    }),
+    (error) => error instanceof PandaGatewayRequestError && error.code === 'gateway_mtls_origin_mismatch',
+  );
+  assert.equal(requests, 0);
 });
 
 test('Gateway event idempotent replays and policy downgrades remain successful deliveries', async () => {

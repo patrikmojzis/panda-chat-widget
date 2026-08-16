@@ -12,6 +12,13 @@ export type PandaGatewayConnectionCredentials = {
   gatewayBaseUrl: string;
   clientId: string;
   clientSecret: string;
+  clientTls?: PandaGatewayClientTlsIdentity;
+};
+
+export type PandaGatewayClientTlsIdentity = {
+  origin: string;
+  certificateChainPem: string;
+  privateKeyPem: string;
 };
 
 export type PandaGatewayAccessToken = {
@@ -35,7 +42,7 @@ export type PandaGatewayEventResult = {
 export type PandaGatewayClient = {
   acquireAccessToken(credentials: PandaGatewayConnectionCredentials): Promise<PandaGatewayAccessToken>;
   sendEvent(
-    credentials: Pick<PandaGatewayConnectionCredentials, 'gatewayBaseUrl'>,
+    credentials: Pick<PandaGatewayConnectionCredentials, 'gatewayBaseUrl' | 'clientTls'>,
     accessToken: string,
     event: PandaGatewayEvent,
   ): Promise<PandaGatewayEventResult>;
@@ -71,8 +78,10 @@ export function createPandaGatewayClient(dependencies: PandaGatewayClientDepende
         client_id: credentials.clientId,
         client_secret: credentials.clientSecret,
       }).toString();
+      const url = appendPandaGatewayPath(credentials.gatewayBaseUrl, '/oauth/token');
+      assertClientTlsOrigin(url, credentials.clientTls);
       const response = await performRequest({
-        url: appendPandaGatewayPath(credentials.gatewayBaseUrl, '/oauth/token'),
+        url,
         method: 'POST',
         headers: {
           accept: 'application/json',
@@ -82,6 +91,7 @@ export function createPandaGatewayClient(dependencies: PandaGatewayClientDepende
         body,
         timeoutMs: TOKEN_TIMEOUT_MS,
         resolve,
+        clientTls: credentials.clientTls,
       });
 
       if (response.statusCode !== 200) {
@@ -108,8 +118,10 @@ export function createPandaGatewayClient(dependencies: PandaGatewayClientDepende
         occurredAt: event.occurredAt,
         text: event.text,
       });
+      const url = appendPandaGatewayPath(credentials.gatewayBaseUrl, '/v1/events');
+      assertClientTlsOrigin(url, credentials.clientTls);
       const response = await performRequest({
-        url: appendPandaGatewayPath(credentials.gatewayBaseUrl, '/v1/events'),
+        url,
         method: 'POST',
         headers: {
           accept: 'application/json',
@@ -121,6 +133,7 @@ export function createPandaGatewayClient(dependencies: PandaGatewayClientDepende
         body,
         timeoutMs: EVENT_TIMEOUT_MS,
         resolve,
+        clientTls: credentials.clientTls,
       });
 
       if (response.statusCode !== 200 && response.statusCode !== 202) {
@@ -152,11 +165,13 @@ type JsonRequest = {
   body: string;
   timeoutMs: number;
   resolve: (hostname: string) => Promise<ResolvedAddress[]>;
+  clientTls?: PandaGatewayClientTlsIdentity | undefined;
 };
 
 type ResolvedAddress = { address: string; family: 4 | 6 };
 
 async function requestJson(input: JsonRequest): Promise<JsonResponse> {
+  assertClientTlsOrigin(input.url, input.clientTls);
   const addresses = await input.resolve(input.url.hostname);
   if (addresses.length === 0) throw new PandaGatewayRequestError('gateway_dns_empty');
   const selected = addresses[0]!;
@@ -166,6 +181,11 @@ async function requestJson(input: JsonRequest): Promise<JsonResponse> {
       method: input.method,
       headers: input.headers,
       agent: false,
+      rejectUnauthorized: true,
+      ...(input.clientTls ? {
+        cert: input.clientTls.certificateChainPem,
+        key: input.clientTls.privateKeyPem,
+      } : {}),
       lookup: (_hostname, _options, callback) => {
         callback(null, selected.address, selected.family);
       },
@@ -206,10 +226,27 @@ async function requestJson(input: JsonRequest): Promise<JsonResponse> {
       request.destroy(new PandaGatewayRequestError('gateway_timeout'));
     });
     request.on('error', (error) => {
-      reject(error instanceof PandaGatewayRequestError ? error : new PandaGatewayRequestError('gateway_network_error'));
+      reject(error instanceof PandaGatewayRequestError ? error : gatewayNetworkError(error, Boolean(input.clientTls)));
     });
     request.end(input.body);
   });
+}
+
+function assertClientTlsOrigin(url: URL, clientTls: PandaGatewayClientTlsIdentity | undefined): void {
+  if (clientTls && url.origin !== clientTls.origin) {
+    throw new PandaGatewayRequestError('gateway_mtls_origin_mismatch');
+  }
+}
+
+function gatewayNetworkError(error: Error, usedClientTls: boolean): PandaGatewayRequestError {
+  const code = 'code' in error && typeof error.code === 'string' ? error.code : '';
+  if (usedClientTls && (
+    code.startsWith('ERR_SSL_') ||
+    /(?:tls|ssl).*alert|alert.*(?:certificate|required|unknown ca|bad certificate)/i.test(error.message)
+  )) {
+    return new PandaGatewayRequestError('gateway_mtls_rejected');
+  }
+  return new PandaGatewayRequestError('gateway_network_error');
 }
 
 export async function resolvePublicAddresses(hostname: string): Promise<ResolvedAddress[]> {

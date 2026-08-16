@@ -246,6 +246,11 @@ describe('console-api request contracts via fake fetch', { concurrency: false },
     { fn: 'savePandaWidgetConnection', args: ['site / ž', 'widget / 漢', { gatewayBaseUrl: 'https://gw.example', eventType: 'widget.message', clientId: 'client', clientSecret: 'write-only' }], method: 'PUT', path: '/api/console/sites/site%20%2F%20%C5%BE/widgets/widget%20%2F%20%E6%BC%A2/panda-connection', hasBody: true, expectedBody: { gatewayBaseUrl: 'https://gw.example', eventType: 'widget.message', clientId: 'client', clientSecret: 'write-only' }, response: PANDA_CONNECTION_SENTINEL, expectedIdentity: PANDA_CONNECTION_SENTINEL, exactResult: (r) => { assert.equal(r.status, 'configured'); } },
     { fn: 'disconnectPandaWidgetConnection', args: ['site / ž', 'widget / 漢'], method: 'DELETE', path: '/api/console/sites/site%20%2F%20%C5%BE/widgets/widget%20%2F%20%E6%BC%A2/panda-connection', status: 204, expectedIdentity: undefined, exactResult: (r) => { assert.equal(r, undefined); } },
     { fn: 'testPandaWidgetConnection', args: ['site / ž', 'widget / 漢'], method: 'POST', path: '/api/console/sites/site%20%2F%20%C5%BE/widgets/widget%20%2F%20%E6%BC%A2/panda-connection/test', response: PANDA_TEST_SENTINEL, expectedIdentity: PANDA_TEST_SENTINEL, exactResult: (r) => { assert.equal(r.ok, true); } },
+    { fn: 'generatePendingPandaMtlsCredential', args: ['site / ž', 'widget / 漢'], method: 'POST', path: '/api/console/sites/site%20%2F%20%C5%BE/widgets/widget%20%2F%20%E6%BC%A2/panda-connection/mtls/pending', response: PANDA_CONNECTION_SENTINEL, expectedIdentity: PANDA_CONNECTION_SENTINEL, exactResult: (r) => { assert.equal(r.status, 'configured'); } },
+    { fn: 'testPendingPandaMtlsCredential', args: ['site / ž', 'widget / 漢'], method: 'POST', path: '/api/console/sites/site%20%2F%20%C5%BE/widgets/widget%20%2F%20%E6%BC%A2/panda-connection/mtls/pending/test', response: PANDA_TEST_SENTINEL, expectedIdentity: PANDA_TEST_SENTINEL, exactResult: (r) => { assert.equal(r.ok, true); } },
+    { fn: 'activatePendingPandaMtlsCredential', args: ['site / ž', 'widget / 漢'], method: 'POST', path: '/api/console/sites/site%20%2F%20%C5%BE/widgets/widget%20%2F%20%E6%BC%A2/panda-connection/mtls/pending/activate', response: PANDA_CONNECTION_SENTINEL, expectedIdentity: PANDA_CONNECTION_SENTINEL, exactResult: (r) => { assert.equal(r.status, 'configured'); } },
+    { fn: 'cancelPendingPandaMtlsCredential', args: ['site / ž', 'widget / 漢'], method: 'DELETE', path: '/api/console/sites/site%20%2F%20%C5%BE/widgets/widget%20%2F%20%E6%BC%A2/panda-connection/mtls/pending', status: 204, expectedIdentity: undefined, exactResult: (r) => { assert.equal(r, undefined); } },
+    { fn: 'disablePandaMtls', args: ['site / ž', 'widget / 漢'], method: 'DELETE', path: '/api/console/sites/site%20%2F%20%C5%BE/widgets/widget%20%2F%20%E6%BC%A2/panda-connection/mtls', status: 204, expectedIdentity: undefined, exactResult: (r) => { assert.equal(r, undefined); } },
     { fn: 'rotatePandaWidgetReplyToken', args: ['site / ž', 'widget / 漢'], method: 'POST', path: '/api/console/sites/site%20%2F%20%C5%BE/widgets/widget%20%2F%20%E6%BC%A2/panda-connection/reply-token/rotate', response: PANDA_TOKEN_SENTINEL, expectedIdentity: PANDA_TOKEN_SENTINEL, exactResult: (r) => { assert.equal(r.replyToken, 'pcwr_once'); } },
     { fn: 'listWidgetDomains', args: ['site / ž', 'widget / 漢'], method: 'GET', path: '/api/console/sites/site%20%2F%20%C5%BE/widgets/widget%20%2F%20%E6%BC%A2/domains', response: DOMAIN_LIST_RESPONSE, expectedIdentity: DOMAIN_LIST_RESPONSE.domains, exactResult: (r) => { assert.deepEqual(r[0], DOMAIN_SENTINEL); assert.equal(r.length, 1); } },
     { fn: 'createWidgetDomain', args: ['site / ž', 'widget / 漢', { domain: 'x.com' }], method: 'POST', path: '/api/console/sites/site%20%2F%20%C5%BE/widgets/widget%20%2F%20%E6%BC%A2/domains', hasBody: true, expectedBody: { domain: 'x.com' }, response: DOMAIN_RESPONSE, expectedIdentity: DOMAIN_SENTINEL, exactResult: (r) => { assert.deepEqual(r, DOMAIN_SENTINEL); assert.equal(r.id, 'domain-sentinel'); } },
@@ -290,6 +295,34 @@ describe('console-api request contracts via fake fetch', { concurrency: false },
       } finally { restoreTraps(); }
     });
   }
+
+  test('console-api downloads only the pending public CA without CSRF or browser storage', async () => {
+    installTraps();
+    try {
+      const calls = [];
+      globalThis.fetch = async (url, init = {}) => {
+        calls.push({ url, ...init });
+        return new Response('-----BEGIN CERTIFICATE-----\npublic-only\n-----END CERTIFICATE-----\n', {
+          headers: { 'content-type': 'application/x-pem-file' },
+        });
+      };
+      const result = await apiMod.downloadPendingPandaMtlsCa('site / ž', 'widget / 漢');
+      assert.equal(await result.text(), '-----BEGIN CERTIFICATE-----\npublic-only\n-----END CERTIFICATE-----\n');
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].url, '/api/console/sites/site%20%2F%20%C5%BE/widgets/widget%20%2F%20%E6%BC%A2/panda-connection/mtls/pending/ca.pem');
+      assert.equal(calls[0].method, 'GET');
+      assert.equal(calls[0].credentials, 'include');
+      assert.equal(calls[0].headers.accept, 'application/x-pem-file');
+      assert.equal(calls[0].headers['x-panda-csrf'], undefined);
+
+      globalThis.fetch = async () => new Response('{}', { status: 404 });
+      await assert.rejects(() => apiMod.downloadPendingPandaMtlsCa('s', 'w'), (error) => {
+        assert.ok(error instanceof apiMod.ApiError);
+        assert.equal(error.status, 404);
+        return true;
+      });
+    } finally { restoreTraps(); }
+  });
 
   test('console-api globals: fetch/localStorage/sessionStorage/document descriptors are restored', () => {
     installTraps();

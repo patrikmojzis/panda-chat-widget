@@ -1,19 +1,26 @@
 import { type FormEvent, useEffect, useState } from 'react';
 import {
+  activatePendingPandaMtlsCredential,
   ApiError,
+  cancelPendingPandaMtlsCredential,
   createWidgetDomain,
   deleteWidget,
   deleteWidgetDomain,
+  disablePandaMtls,
   disconnectPandaWidgetConnection,
+  downloadPendingPandaMtlsCa,
+  generatePendingPandaMtlsCredential,
   getPandaWidgetConnection,
   getWidgetSettings,
   listWidgetDomains,
   rotatePandaWidgetReplyToken,
   savePandaWidgetConnection,
+  testPendingPandaMtlsCredential,
   testPandaWidgetConnection,
   updateWidgetDomain,
   updateWidgetSettings,
   type PandaWidgetConnection,
+  type PandaGatewayMtlsCredentialMetadata,
   type ConsoleAllowedDomain,
   type ConsoleWidgetSettings,
   type UpdateWidgetSettingsInput,
@@ -81,11 +88,13 @@ export function WidgetSettingsPage({
   const [oneTimeReplyToken, setOneTimeReplyToken] = useState<string | null>(null);
   const [submitState, setSubmitState] = useState<SubmitState>('idle');
   const [connectionSubmitState, setConnectionSubmitState] = useState<SubmitState>('idle');
+  const [mtlsSubmitState, setMtlsSubmitState] = useState<SubmitState>('idle');
   const [domainSubmitState, setDomainSubmitState] = useState<SubmitState>('idle');
   const [widgetManageState, setWidgetManageState] = useState<SubmitState>('idle');
   const [copiedSnippet, setCopiedSnippet] = useState<string | null>(null);
   const [domainPendingDeleteId, setDomainPendingDeleteId] = useState<string | null>(null);
   const [widgetDeleteOpen, setWidgetDeleteOpen] = useState(false);
+  const [mtlsDisableOpen, setMtlsDisableOpen] = useState(false);
   useEffect(() => {
     let isCurrent = true;
 
@@ -353,6 +362,91 @@ export function WidgetSettingsPage({
     }
   }
 
+  async function refreshPandaConnection() {
+    const connection = await getPandaWidgetConnection(siteId, widgetId);
+    setPandaConnection(connection);
+    return connection;
+  }
+
+  async function handleMtlsGenerate() {
+    setMtlsSubmitState('submitting');
+    try {
+      const isRotation = pandaConnection?.mtls.status === 'active';
+      setPandaConnection(await generatePendingPandaMtlsCredential(siteId, widgetId));
+      setMtlsSubmitState('idle');
+      toast.success(isRotation ? 'Rotation identity generated' : 'mTLS identity generated');
+    } catch {
+      setMtlsSubmitState('error');
+    }
+  }
+
+  async function handleMtlsDownload() {
+    setMtlsSubmitState('submitting');
+    try {
+      const blob = await downloadPendingPandaMtlsCa(siteId, widgetId);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `panda-widget-${widgetId}-client-ca.pem`;
+      link.click();
+      URL.revokeObjectURL(url);
+      setMtlsSubmitState('idle');
+      toast.success('Client CA downloaded');
+    } catch {
+      setMtlsSubmitState('error');
+    }
+  }
+
+  async function handleMtlsPendingTest() {
+    setMtlsSubmitState('submitting');
+    try {
+      await testPendingPandaMtlsCredential(siteId, widgetId);
+      await refreshPandaConnection();
+      setMtlsSubmitState('idle');
+      toast.success('Proxy requires and accepts the pending certificate');
+    } catch {
+      await refreshPandaConnection().catch(() => pandaConnection);
+      setMtlsSubmitState('error');
+    }
+  }
+
+  async function handleMtlsActivate() {
+    setMtlsSubmitState('submitting');
+    try {
+      setPandaConnection(await activatePendingPandaMtlsCredential(siteId, widgetId));
+      setMtlsSubmitState('idle');
+      toast.success('mTLS identity activated');
+    } catch {
+      setMtlsSubmitState('error');
+    }
+  }
+
+  async function handleMtlsCancel() {
+    setMtlsSubmitState('submitting');
+    try {
+      await cancelPendingPandaMtlsCredential(siteId, widgetId);
+      await refreshPandaConnection();
+      setMtlsSubmitState('idle');
+      toast.success('Pending mTLS identity removed');
+    } catch {
+      setMtlsSubmitState('error');
+    }
+  }
+
+  async function handleMtlsDisable() {
+    setMtlsSubmitState('submitting');
+    try {
+      await disablePandaMtls(siteId, widgetId);
+      await refreshPandaConnection();
+      setMtlsDisableOpen(false);
+      setMtlsSubmitState('idle');
+      toast.success('mTLS disabled');
+    } catch {
+      setMtlsDisableOpen(false);
+      setMtlsSubmitState('error');
+    }
+  }
+
   if (state.status === 'loading') {
     return (
       <Card className="w-full max-w-[940px]" role="status" aria-live="polite">
@@ -395,6 +489,8 @@ export function WidgetSettingsPage({
     form.welcomeTitle.trim() &&
     form.welcomeSubtitle.trim(),
   );
+  const mtlsOriginWillChange = pandaConnection.mtls.status !== 'disabled' &&
+    originsDiffer(pandaConnection.gatewayBaseUrl, connectionDraft.gatewayBaseUrl);
 
   return (
     <section className="grid min-w-0 w-full gap-6" aria-labelledby="widget-settings-title">
@@ -557,6 +653,9 @@ export function WidgetSettingsPage({
                     <FieldLabel htmlFor="panda-gateway-url">Gateway base URL</FieldLabel>
                     <Input id="panda-gateway-url" type="url" placeholder="https://panda.example.com/gateway" value={connectionDraft.gatewayBaseUrl} onChange={(event) => setConnectionDraft({ ...connectionDraft, gatewayBaseUrl: event.currentTarget.value })} disabled={connectionSubmitState === 'submitting'} />
                     <FieldDescription>Public HTTPS only. A Gateway path prefix is preserved.</FieldDescription>
+                    {mtlsOriginWillChange ? (
+                      <p className="text-sm text-destructive" role="alert">Saving a different Gateway origin permanently removes its mTLS identities. Set it up again after saving.</p>
+                    ) : null}
                   </Field>
                   <Field>
                     <FieldLabel htmlFor="panda-event-type">Gateway event type</FieldLabel>
@@ -579,6 +678,82 @@ export function WidgetSettingsPage({
                 </div>
               </form>
               <FormStatus id="widget-connection-error" state={connectionSubmitState} error="Panda connection operation failed. Check the credentials and Gateway URL." />
+              <Separator />
+              <section className="grid gap-4" aria-labelledby="transport-security-title" aria-busy={mtlsSubmitState === 'submitting'}>
+                <div className="grid gap-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h4 id="transport-security-title" className="font-semibold">Transport security</h4>
+                    <Badge variant={pandaConnection.mtls.status === 'active' || pandaConnection.mtls.status === 'rotation_pending' ? 'secondary' : 'outline'}>
+                      {mtlsStatusLabel(pandaConnection.mtls.status)}
+                    </Badge>
+                  </div>
+                  <p className="text-sm text-muted-foreground">mTLS proves this widget server’s identity to your public Gateway proxy. The private key stays encrypted and is never displayed or downloadable.</p>
+                </div>
+
+                {pandaConnection.status !== 'configured' ? (
+                  <Alert>
+                    <AlertCircle className="size-4" />
+                    <AlertTitle>Save the connection first</AlertTitle>
+                    <AlertDescription>mTLS identities are bound to this widget and its configured Gateway origin.</AlertDescription>
+                  </Alert>
+                ) : null}
+
+                {pandaConnection.mtls.active ? (
+                  <MtlsCredentialCard title="Active identity" credential={pandaConnection.mtls.active} active />
+                ) : null}
+
+                {pandaConnection.mtls.pending ? (
+                  <>
+                    {pandaConnection.mtls.status === 'rotation_pending' ? (
+                      <Alert>
+                        <AlertCircle className="size-4" />
+                        <AlertTitle>Rotation in progress</AlertTitle>
+                        <AlertDescription>Trust both CA files at the proxy, test the pending identity, activate it, then remove the old CA. Activation immediately stops using the old client certificate.</AlertDescription>
+                      </Alert>
+                    ) : null}
+                    <MtlsCredentialCard title={pandaConnection.mtls.status === 'rotation_pending' ? 'Pending rotation identity' : 'Pending identity'} credential={pandaConnection.mtls.pending} />
+                    <ProxySetupGuide
+                      gatewayBaseUrl={pandaConnection.gatewayBaseUrl}
+                      onCopy={(value, label) => void copyText(value, () => undefined, `${label} copied`)}
+                    />
+                    <div className="flex flex-wrap gap-2">
+                      <Button variant="outline" type="button" onClick={() => void handleMtlsDownload()} disabled={mtlsSubmitState === 'submitting'}>Download public CA</Button>
+                      <Button variant="outline" type="button" onClick={() => void handleMtlsPendingTest()} disabled={mtlsSubmitState === 'submitting'}>Test certificate</Button>
+                      <Button type="button" onClick={() => void handleMtlsActivate()} disabled={mtlsSubmitState === 'submitting' || pandaConnection.mtls.pending.lastTestStatus !== 'success'}>Activate mTLS</Button>
+                      <Button variant="ghost" type="button" onClick={() => void handleMtlsCancel()} disabled={mtlsSubmitState === 'submitting'}>Cancel setup</Button>
+                    </div>
+                  </>
+                ) : null}
+
+                {pandaConnection.mtls.status === 'disabled' ? (
+                  <div className="flex flex-wrap gap-2">
+                    <Button type="button" onClick={() => void handleMtlsGenerate()} disabled={mtlsSubmitState === 'submitting' || pandaConnection.status !== 'configured'}>Set up mTLS</Button>
+                  </div>
+                ) : null}
+
+                {pandaConnection.mtls.active ? (
+                  <div className="flex flex-wrap gap-2">
+                    <Button variant="outline" type="button" onClick={() => void handleConnectionTest()} disabled={mtlsSubmitState === 'submitting' || connectionSubmitState === 'submitting'}>Test active mTLS</Button>
+                    {!pandaConnection.mtls.pending ? (
+                      <Button variant="outline" type="button" onClick={() => void handleMtlsGenerate()} disabled={mtlsSubmitState === 'submitting'}>Rotate certificate</Button>
+                    ) : null}
+                    <Dialog open={mtlsDisableOpen} onOpenChange={setMtlsDisableOpen}>
+                      <DialogTrigger asChild><Button variant="destructive" type="button" disabled={mtlsSubmitState === 'submitting'}>Disable mTLS</Button></DialogTrigger>
+                      <DialogContent>
+                        <DialogHeader>
+                          <DialogTitle>Disable mTLS?</DialogTitle>
+                          <DialogDescription>This permanently deletes every mTLS identity for this widget. Confirm that your proxy accepts OAuth requests without a client certificate first.</DialogDescription>
+                        </DialogHeader>
+                        <DialogFooter>
+                          <DialogClose asChild><Button variant="outline" type="button" disabled={mtlsSubmitState === 'submitting'}>Cancel</Button></DialogClose>
+                          <Button variant="destructive" type="button" onClick={() => void handleMtlsDisable()} disabled={mtlsSubmitState === 'submitting'}>Disable mTLS</Button>
+                        </DialogFooter>
+                      </DialogContent>
+                    </Dialog>
+                  </div>
+                ) : null}
+                <FormStatus id="widget-mtls-error" state={mtlsSubmitState} error="mTLS operation failed. Check the proxy client-CA configuration and try the certificate test again." />
+              </section>
               {pandaConnection.lastTestedAt ? <p className="text-xs text-muted-foreground">Last tested {formatDate(pandaConnection.lastTestedAt)}{pandaConnection.lastTestErrorCode ? ` · ${pandaConnection.lastTestErrorCode}` : ''}</p> : null}
               {oneTimeReplyToken && pandaConnection.replyApiUrl ? (
                 <div className="grid gap-3 rounded-xl border bg-muted/20 p-4">
@@ -702,6 +877,74 @@ function FormStatus({ error, id, state }: { error: string; id: string; state: Su
   return <p className="min-h-5" aria-hidden="true">&nbsp;</p>;
 }
 
+function MtlsCredentialCard({
+  active = false,
+  credential,
+  title,
+}: {
+  active?: boolean;
+  credential: PandaGatewayMtlsCredentialMetadata;
+  title: string;
+}) {
+  const expiryState = mtlsExpiryState(credential.notAfter);
+  return (
+    <div className="grid gap-3 rounded-xl border bg-muted/20 p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <strong className="text-sm">{title}</strong>
+        {active ? <Badge variant="secondary">mTLS active</Badge> : <Badge variant="outline">Not active</Badge>}
+        {credential.lastTestStatus ? (
+          <Badge variant={credential.lastTestStatus === 'success' ? 'secondary' : 'destructive'}>Test: {credential.lastTestStatus}</Badge>
+        ) : null}
+      </div>
+      {expiryState ? (
+        <Alert variant={expiryState === 'expired' ? 'destructive' : 'default'}>
+          <AlertCircle className="size-4" />
+          <AlertTitle>{expiryState === 'expired' ? 'Certificate expired' : 'Certificate expires within 30 days'}</AlertTitle>
+          <AlertDescription>{expiryState === 'expired' ? 'Gateway delivery is blocked until you rotate or disable mTLS.' : 'Start a rotation now so the proxy can trust both CAs during the cutover.'}</AlertDescription>
+        </Alert>
+      ) : null}
+      <dl className="grid gap-2 text-xs sm:grid-cols-2">
+        <div><dt className="text-muted-foreground">Client fingerprint (SHA-256)</dt><dd className="break-all font-mono">{formatFingerprint(credential.clientFingerprintSha256)}</dd></div>
+        <div><dt className="text-muted-foreground">CA fingerprint (SHA-256)</dt><dd className="break-all font-mono">{formatFingerprint(credential.caFingerprintSha256)}</dd></div>
+        <div><dt className="text-muted-foreground">Valid until</dt><dd>{formatDate(credential.notAfter)}</dd></div>
+        <div><dt className="text-muted-foreground">Last tested</dt><dd>{credential.lastTestedAt ? formatDate(credential.lastTestedAt) : 'Not tested'}{credential.lastTestErrorCode ? ` · ${credential.lastTestErrorCode}` : ''}</dd></div>
+      </dl>
+    </div>
+  );
+}
+
+function ProxySetupGuide({
+  gatewayBaseUrl,
+  onCopy,
+}: {
+  gatewayBaseUrl: string | null;
+  onCopy: (value: string, label: string) => void;
+}) {
+  const snippets = proxySnippets(gatewayBaseUrl);
+  return (
+    <div className="grid gap-3">
+      <div>
+        <strong className="text-sm">Install the public CA at your dedicated Gateway hostname</strong>
+        <p className="text-xs text-muted-foreground">Keep its publicly trusted server certificate. Only the OAuth and event paths are forwarded through Tailscale.</p>
+      </div>
+      <Tabs defaultValue="caddy">
+        <TabsList>
+          <TabsTrigger value="caddy">Caddy</TabsTrigger>
+          <TabsTrigger value="nginx">Nginx</TabsTrigger>
+        </TabsList>
+        <TabsContent className="grid gap-2 pt-3" value="caddy">
+          <Textarea className="min-h-64 font-mono text-xs" readOnly value={snippets.caddy} aria-label="Caddy mTLS configuration" />
+          <Button className="w-fit" variant="outline" type="button" onClick={() => onCopy(snippets.caddy, 'Caddy configuration')}>Copy Caddy config</Button>
+        </TabsContent>
+        <TabsContent className="grid gap-2 pt-3" value="nginx">
+          <Textarea className="min-h-64 font-mono text-xs" readOnly value={snippets.nginx} aria-label="Nginx mTLS configuration" />
+          <Button className="w-fit" variant="outline" type="button" onClick={() => onCopy(snippets.nginx, 'Nginx configuration')}>Copy Nginx config</Button>
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+}
+
 function formFromSettings(settings: ConsoleWidgetSettings): WidgetSettingsForm {
   return { name: settings.widget.name, assistantDisplayName: settings.config.assistant.displayName, launcherLabel: settings.config.launcher.label, welcomeTitle: settings.config.welcome.title, welcomeSubtitle: settings.config.welcome.subtitle, colorMode: settings.config.theme.colorMode };
 }
@@ -716,6 +959,88 @@ function connectionDraftFromConnection(connection: PandaWidgetConnection): Panda
     eventType: connection.eventType ?? '',
     clientId: connection.clientId ?? '',
     clientSecret: '',
+  };
+}
+
+function mtlsStatusLabel(status: PandaWidgetConnection['mtls']['status']): string {
+  if (status === 'rotation_pending') return 'Rotation pending';
+  if (status === 'active') return 'mTLS active';
+  if (status === 'pending') return 'Setup pending';
+  return 'Disabled';
+}
+
+function mtlsExpiryState(notAfter: string): 'expired' | 'expiring' | null {
+  const remainingMs = new Date(notAfter).getTime() - Date.now();
+  if (remainingMs <= 0) return 'expired';
+  return remainingMs <= 30 * 24 * 60 * 60 * 1_000 ? 'expiring' : null;
+}
+
+function formatFingerprint(value: string): string {
+  return value.toUpperCase().match(/.{1,2}/g)?.join(':') ?? value;
+}
+
+function originsDiffer(currentValue: string | null, draftValue: string): boolean {
+  if (!currentValue || !draftValue.trim()) return false;
+  try {
+    return new URL(currentValue).origin !== new URL(draftValue).origin;
+  } catch {
+    return false;
+  }
+}
+
+function proxySnippets(gatewayBaseUrl: string | null): { caddy: string; nginx: string } {
+  let hostname = 'gateway.example.com';
+  let pathPrefix = '';
+  if (gatewayBaseUrl) {
+    try {
+      const parsed = new URL(gatewayBaseUrl);
+      hostname = parsed.hostname;
+      pathPrefix = parsed.pathname.replace(/\/$/, '');
+    } catch {
+      // The server validates the saved URL; placeholders keep this guide usable while editing.
+    }
+  }
+  const tokenPath = `${pathPrefix}/oauth/token` || '/oauth/token';
+  const eventPath = `${pathPrefix}/v1/events` || '/v1/events';
+  const caPath = '/etc/panda-chat-widget/client-ca.pem';
+  const upstream = 'https://panda-gateway.your-tailnet.ts.net';
+  return {
+    caddy: `${hostname} {
+  tls {
+    client_auth {
+      mode require_and_verify
+      trust_pool file ${caPath}
+    }
+  }
+
+  @panda path ${tokenPath} ${eventPath}
+  handle @panda {
+    reverse_proxy ${upstream}
+  }
+  respond 404
+}`,
+    nginx: `server {
+  listen 443 ssl;
+  server_name ${hostname};
+
+  ssl_certificate /etc/letsencrypt/live/${hostname}/fullchain.pem;
+  ssl_certificate_key /etc/letsencrypt/live/${hostname}/privkey.pem;
+  ssl_client_certificate ${caPath};
+  ssl_verify_client on;
+
+  proxy_ssl_server_name on;
+  proxy_ssl_name panda-gateway.your-tailnet.ts.net;
+  proxy_ssl_verify on;
+  proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+
+  location = ${tokenPath} {
+    proxy_pass ${upstream};
+  }
+  location = ${eventPath} {
+    proxy_pass ${upstream};
+  }
+  location / { return 404; }
+}`,
   };
 }
 

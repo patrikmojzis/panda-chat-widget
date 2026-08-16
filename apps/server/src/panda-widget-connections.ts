@@ -2,6 +2,10 @@ import type { Insertable, Selectable } from 'kysely';
 
 import type { DatabaseClient, DatabaseExecutor, DatabaseSchema, PandaConnectionTestStatus } from './db.ts';
 import type { PandaConnectionCrypto } from './panda-connection-crypto.ts';
+import {
+  clearPendingPandaGatewayMtlsCredentialTest,
+  deletePandaGatewayMtlsCredentials,
+} from './panda-mtls-credentials.ts';
 
 export type PandaWidgetConnection = {
   widgetId: string;
@@ -21,7 +25,7 @@ export type PandaWidgetConnection = {
 type PandaWidgetConnectionRow = Selectable<DatabaseSchema['panda_widget_connections']>;
 type ExistingPandaWidgetConnectionWrite = Pick<
   PandaWidgetConnectionRow,
-  'created_at' | 'oauth_client_id' | 'oauth_client_secret_encrypted' | 'reply_token_hash' | 'revision'
+  'created_at' | 'gateway_base_url' | 'oauth_client_id' | 'oauth_client_secret_encrypted' | 'reply_token_hash' | 'revision'
 >;
 
 export async function readPandaWidgetConnection(
@@ -71,6 +75,12 @@ export async function savePandaWidgetConnection(
     const prepared = preparePandaWidgetConnectionWrite(crypto, { ...input, now }, existing ?? null);
     if ('error' in prepared) return prepared;
     const { generatedToken, values } = prepared;
+
+    if (existing && new URL(existing.gateway_base_url).origin !== new URL(input.gatewayBaseUrl).origin) {
+      await deletePandaGatewayMtlsCredentials(transaction, input.widgetId);
+    } else if (existing) {
+      await clearPendingPandaGatewayMtlsCredentialTest(transaction, input.widgetId, now);
+    }
 
     const row = await transaction
       .insertInto('panda_widget_connections')

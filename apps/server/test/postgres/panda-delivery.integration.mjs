@@ -3,17 +3,26 @@ import test from 'node:test';
 
 import { sql } from 'kysely';
 
+import { buildApp } from '../../dist/app.js';
+import { hashSessionToken } from '../../dist/auth-session.js';
 import { createDatabase, closeDatabase } from '../../dist/db.js';
 import { createMigrator } from '../../dist/migration-runner.js';
 import { createPandaConnectionCrypto } from '../../dist/panda-connection-crypto.js';
+import {
+  activatePendingPandaGatewayMtlsCredential,
+  insertPendingPandaGatewayMtlsCredential,
+  readPandaGatewayMtlsCredentials,
+  recordPandaGatewayMtlsCredentialTest,
+} from '../../dist/panda-mtls-credentials.js';
 import {
   claimPandaDeliveryIntentBatch,
   markPandaDeliveryIntentSent,
   recordPandaDeliveryIntent,
 } from '../../dist/panda-delivery-intents.js';
 import { runPandaDeliveryBatch } from '../../dist/panda-delivery-worker.js';
+import { PandaGatewayRequestError } from '../../dist/panda-gateway-client.js';
 import { applyPandaReplyIngressPayloadV1 } from '../../dist/panda-reply-ingress.js';
-import { savePandaWidgetConnection } from '../../dist/panda-widget-connections.js';
+import { readPandaWidgetConnection, savePandaWidgetConnection } from '../../dist/panda-widget-connections.js';
 
 const databaseUrl = process.env.PANDA_WIDGET_TEST_DATABASE_URL;
 
@@ -22,11 +31,15 @@ if (!databaseUrl) {
 }
 
 const ids = {
+  user: '00000000-0000-4000-8000-000000000001',
+  workspace: '00000000-0000-4000-8000-000000000002',
+  authSession: '00000000-0000-4000-8000-000000000003',
   site: '10000000-0000-4000-8000-000000000001',
   widget: '20000000-0000-4000-8000-000000000001',
   session: '30000000-0000-4000-8000-000000000001',
   conversation: '40000000-0000-4000-8000-000000000001',
 };
+const consoleSessionToken = 'R'.repeat(43);
 
 test('PostgreSQL Panda delivery lifecycle', async (suite) => {
   const database = createDatabase({ url: databaseUrl });
@@ -52,6 +65,12 @@ test('PostgreSQL Panda delivery lifecycle', async (suite) => {
       );
       assert.equal(await columnExists(database, 'widgets', 'panda_route_handle'), false);
       assert.equal(await columnExists(database, 'panda_delivery_intents', 'route_handle_snapshot'), false);
+      assert.equal(await tableExists(database, 'panda_gateway_mtls_credentials'), true);
+
+      assertMigrationSuccess(await migrator.migrateDown());
+      assert.equal(await tableExists(database, 'panda_gateway_mtls_credentials'), false);
+      assert.equal(await columnExists(database, 'widgets', 'panda_route_handle'), false);
+      assert.equal(await columnExists(database, 'panda_delivery_intents', 'route_handle_snapshot'), false);
 
       assertMigrationSuccess(await migrator.migrateDown());
       assert.equal(await columnExists(database, 'widgets', 'panda_route_handle'), true);
@@ -59,6 +78,203 @@ test('PostgreSQL Panda delivery lifecycle', async (suite) => {
 
       assertMigrationSuccess(await migrator.migrateDown());
       assert.equal(await tableExists(database, 'panda_widget_connections'), false);
+    });
+
+    await suite.test('mTLS credentials enforce connection ownership, state uniqueness, hard-cut rotation, and cascade deletion', async () => {
+      await migrateFresh(database);
+      const crypto = createPandaConnectionCrypto(Buffer.alloc(32, 7));
+      await seedConversation(database);
+      await savePandaWidgetConnection(database, crypto, {
+        widgetId: ids.widget,
+        gatewayBaseUrl: 'https://gateway.example.com',
+        eventType: 'chat.widget.message',
+        clientId: 'widget-client',
+        clientSecret: 'widget-secret',
+      });
+      const firstConnection = await readPandaWidgetConnection(database, ids.widget);
+      assert.ok(firstConnection);
+
+      assert.equal(await insertPendingPandaGatewayMtlsCredential(database, mtlsFixture({
+        credentialId: '50000000-0000-4000-8000-000000000010',
+        connectionRevision: firstConnection.revision,
+        crypto,
+      })), 'created');
+      assert.equal(await insertPendingPandaGatewayMtlsCredential(database, mtlsFixture({
+        credentialId: '50000000-0000-4000-8000-000000000011',
+        connectionRevision: firstConnection.revision,
+        crypto,
+      })), 'pending_exists');
+      assert.equal(await activatePendingPandaGatewayMtlsCredential(database, ids.widget), 'pending_not_tested');
+
+      const firstCredentialId = '50000000-0000-4000-8000-000000000010';
+      assert.equal(await recordPandaGatewayMtlsCredentialTest(database, {
+        widgetId: ids.widget,
+        credentialId: firstCredentialId,
+        state: 'pending',
+        status: 'success',
+        errorCode: null,
+        connectionRevision: firstConnection.revision,
+      }), true);
+      assert.equal(await activatePendingPandaGatewayMtlsCredential(database, ids.widget), 'activated');
+      const activeConnection = await readPandaWidgetConnection(database, ids.widget);
+      assert.equal(activeConnection.revision, firstConnection.revision + 1);
+      assert.equal((await readPandaGatewayMtlsCredentials(database, ids.widget)).active.id, firstCredentialId);
+
+      const rotationId = '50000000-0000-4000-8000-000000000012';
+      assert.equal(await insertPendingPandaGatewayMtlsCredential(database, mtlsFixture({
+        credentialId: rotationId,
+        connectionRevision: activeConnection.revision,
+        crypto,
+      })), 'created');
+      assert.equal(await recordPandaGatewayMtlsCredentialTest(database, {
+        widgetId: ids.widget,
+        credentialId: rotationId,
+        state: 'pending',
+        status: 'success',
+        errorCode: null,
+        connectionRevision: activeConnection.revision,
+      }), true);
+      assert.equal(await activatePendingPandaGatewayMtlsCredential(database, ids.widget), 'activated');
+      const rotated = await readPandaGatewayMtlsCredentials(database, ids.widget);
+      assert.equal(rotated.active.id, rotationId);
+      assert.equal(rotated.pending, null);
+      assert.equal(await database.selectFrom('panda_gateway_mtls_credentials').select('id').where('id', '=', firstCredentialId).executeTakeFirst(), undefined);
+
+      const rotatedConnection = await readPandaWidgetConnection(database, ids.widget);
+      const stagedId = '50000000-0000-4000-8000-000000000014';
+      assert.equal(await insertPendingPandaGatewayMtlsCredential(database, mtlsFixture({
+        credentialId: stagedId,
+        connectionRevision: rotatedConnection.revision,
+        crypto,
+      })), 'created');
+      assert.equal(await recordPandaGatewayMtlsCredentialTest(database, {
+        widgetId: ids.widget,
+        credentialId: stagedId,
+        state: 'pending',
+        status: 'success',
+        errorCode: null,
+        connectionRevision: rotatedConnection.revision,
+      }), true);
+      await savePandaWidgetConnection(database, crypto, {
+        widgetId: ids.widget,
+        gatewayBaseUrl: 'https://gateway.example.com/changed-path',
+        eventType: 'chat.widget.changed',
+        clientId: 'widget-client',
+      });
+      assert.equal((await readPandaGatewayMtlsCredentials(database, ids.widget)).pending.lastTestStatus, null);
+      assert.equal(await activatePendingPandaGatewayMtlsCredential(database, ids.widget), 'pending_not_tested');
+
+      await savePandaWidgetConnection(database, crypto, {
+        widgetId: ids.widget,
+        gatewayBaseUrl: 'https://new-gateway.example.com',
+        eventType: 'chat.widget.changed',
+        clientId: 'widget-client',
+      });
+      assert.deepEqual(await readPandaGatewayMtlsCredentials(database, ids.widget), { active: null, pending: null });
+
+      await assert.rejects(sql`
+        insert into panda_gateway_mtls_credentials (
+          id, widget_id, state, encrypted_bundle, ca_fingerprint_sha256,
+          client_fingerprint_sha256, not_before, not_after
+        ) values (
+          '50000000-0000-4000-8000-000000000013', ${ids.widget}, 'broken', 'ciphertext',
+          ${'a'.repeat(64)}, ${'b'.repeat(64)}, now(), now() + interval '1 day'
+        )
+      `.execute(database), (error) => error?.code === '23514');
+
+      const changedConnection = await readPandaWidgetConnection(database, ids.widget);
+      assert.equal(await insertPendingPandaGatewayMtlsCredential(database, mtlsFixture({
+        credentialId: '50000000-0000-4000-8000-000000000015',
+        connectionRevision: changedConnection.revision,
+        crypto,
+      })), 'created');
+
+      await database.deleteFrom('widgets').where('id', '=', ids.widget).execute();
+      assert.deepEqual(await database.selectFrom('panda_gateway_mtls_credentials').select('id').execute(), []);
+      assert.equal(await readPandaWidgetConnection(database, ids.widget), null);
+    });
+
+    await suite.test('authenticated mTLS routes stage, test enforcement, expose only the CA, activate, and disable', async () => {
+      await migrateFresh(database);
+      const crypto = createPandaConnectionCrypto(Buffer.alloc(32, 7));
+      await seedConversation(database);
+      await seedConsoleOwner(database);
+      await savePandaWidgetConnection(database, crypto, {
+        widgetId: ids.widget,
+        gatewayBaseUrl: 'https://gateway.example.com/gateway',
+        eventType: 'chat.widget.message',
+        clientId: 'widget-client',
+        clientSecret: 'widget-secret',
+      });
+      const generatedBundle = {
+        caCertificatePem: '-----BEGIN CERTIFICATE-----\npublic-ca-only\n-----END CERTIFICATE-----\n',
+        certificateChainPem: '-----BEGIN CERTIFICATE-----\nprivate-client-chain\n-----END CERTIFICATE-----\n',
+        privateKeyPem: '-----BEGIN PRIVATE KEY-----\nnever-return-this\n-----END PRIVATE KEY-----\n',
+      };
+      const app = buildApp({
+        database,
+        pandaGateway: {
+          crypto,
+          publicAppOrigin: 'https://chat.example.com',
+          certificateIssuer: {
+            generate: async () => ({
+              bundle: generatedBundle,
+              caFingerprintSha256: 'a'.repeat(64),
+              clientFingerprintSha256: 'b'.repeat(64),
+              notBefore: new Date('2026-08-03T11:55:00.000Z'),
+              notAfter: new Date('2027-08-03T12:00:00.000Z'),
+            }),
+          },
+          gatewayClient: {
+            acquireAccessToken: async (credentials) => {
+              if (!credentials.clientTls) throw new PandaGatewayRequestError('gateway_network_error');
+              return { accessToken: 'access-token', expiresIn: 300 };
+            },
+            sendEvent: async () => ({ eventId: 'unused', replayed: false }),
+          },
+        },
+      });
+      const basePath = `/api/console/sites/${ids.site}/widgets/${ids.widget}/panda-connection`;
+      const authHeaders = { cookie: `pcw_session=${consoleSessionToken}`, 'x-panda-csrf': '1' };
+
+      try {
+        const initial = await app.inject({ method: 'GET', url: basePath, headers: authHeaders });
+        assert.equal(initial.statusCode, 200);
+        assert.equal(initial.json().mtls.status, 'disabled');
+
+        const staged = await app.inject({ method: 'POST', url: `${basePath}/mtls/pending`, headers: authHeaders });
+        assert.equal(staged.statusCode, 201);
+        assert.equal(staged.json().mtls.status, 'pending');
+        assert.doesNotMatch(staged.body, /BEGIN (?:CERTIFICATE|PRIVATE KEY)|never-return-this|private-client-chain/);
+
+        const ca = await app.inject({ method: 'GET', url: `${basePath}/mtls/pending/ca.pem`, headers: authHeaders });
+        assert.equal(ca.statusCode, 200);
+        assert.equal(ca.body, generatedBundle.caCertificatePem);
+        assert.match(ca.headers['content-disposition'], /^attachment;/);
+        assert.equal(ca.headers['cache-control'], 'no-store');
+        assert.doesNotMatch(ca.body, /PRIVATE KEY|never-return-this|private-client-chain/);
+
+        const premature = await app.inject({ method: 'POST', url: `${basePath}/mtls/pending/activate`, headers: authHeaders });
+        assert.equal(premature.statusCode, 409);
+        assert.deepEqual(premature.json(), { error: 'panda_mtls_pending_not_tested' });
+
+        const tested = await app.inject({ method: 'POST', url: `${basePath}/mtls/pending/test`, headers: authHeaders });
+        assert.equal(tested.statusCode, 200);
+        assert.deepEqual(tested.json(), { ok: true });
+
+        const activated = await app.inject({ method: 'POST', url: `${basePath}/mtls/pending/activate`, headers: authHeaders });
+        assert.equal(activated.statusCode, 200);
+        assert.equal(activated.json().mtls.status, 'active');
+        assert.doesNotMatch(activated.body, /BEGIN (?:CERTIFICATE|PRIVATE KEY)|never-return-this|private-client-chain/);
+
+        const activeTest = await app.inject({ method: 'POST', url: `${basePath}/test`, headers: authHeaders });
+        assert.equal(activeTest.statusCode, 200);
+        const disabled = await app.inject({ method: 'DELETE', url: `${basePath}/mtls`, headers: authHeaders });
+        assert.equal(disabled.statusCode, 204);
+        assert.deepEqual(await readPandaGatewayMtlsCredentials(database, ids.widget), { active: null, pending: null });
+      } finally {
+        await app.close();
+      }
     });
 
     await suite.test('concurrent workers claim separate rows exactly once', async () => {
@@ -111,6 +327,74 @@ test('PostgreSQL Panda delivery lifecycle', async (suite) => {
       } finally {
         await closeDatabase(secondDatabase);
       }
+    });
+
+    await suite.test('pending mTLS never affects delivery while the active identity covers OAuth and events', async () => {
+      await migrateFresh(database);
+      const crypto = createPandaConnectionCrypto(Buffer.alloc(32, 7));
+      const oauthTls = [];
+      const eventTls = [];
+      const gatewayClient = {
+        acquireAccessToken: async (credentials) => {
+          oauthTls.push(credentials.clientTls);
+          return { accessToken: `access-${oauthTls.length}`, expiresIn: 300 };
+        },
+        sendEvent: async (credentials, _accessToken, event) => {
+          eventTls.push(credentials.clientTls);
+          return { eventId: `gateway-${event.idempotencyKey}`, replayed: false };
+        },
+      };
+
+      await seedConversation(database);
+      await savePandaWidgetConnection(database, crypto, {
+        widgetId: ids.widget,
+        gatewayBaseUrl: 'https://gateway.example.com/gateway',
+        eventType: 'chat.widget.message',
+        clientId: 'widget-client',
+        clientSecret: 'widget-secret',
+      });
+      const connection = await readPandaWidgetConnection(database, ids.widget);
+      const credentialId = '50000000-0000-4000-8000-000000000020';
+      assert.equal(await insertPendingPandaGatewayMtlsCredential(database, mtlsFixture({
+        credentialId,
+        connectionRevision: connection.revision,
+        crypto,
+      })), 'created');
+
+      await seedIntent(database, 1);
+      await runPandaDeliveryBatch({
+        database,
+        crypto,
+        gatewayClient,
+        publicAppOrigin: 'https://chat.example.com',
+        now: () => new Date('2026-08-03T12:00:00.000Z'),
+      });
+      assert.equal(oauthTls[0], undefined);
+      assert.equal(eventTls[0], undefined);
+
+      assert.equal(await recordPandaGatewayMtlsCredentialTest(database, {
+        widgetId: ids.widget,
+        credentialId,
+        state: 'pending',
+        status: 'success',
+        errorCode: null,
+        connectionRevision: connection.revision,
+      }), true);
+      assert.equal(await activatePendingPandaGatewayMtlsCredential(database, ids.widget), 'activated');
+      await seedIntent(database, 2);
+      await runPandaDeliveryBatch({
+        database,
+        crypto,
+        gatewayClient,
+        publicAppOrigin: 'https://chat.example.com',
+        now: () => new Date('2026-08-03T12:00:00.000Z'),
+      });
+      assert.deepEqual(oauthTls[1], {
+        origin: 'https://gateway.example.com',
+        certificateChainPem: '-----BEGIN CERTIFICATE-----\nclient-public\n-----END CERTIFICATE-----\n',
+        privateKeyPem: '-----BEGIN PRIVATE KEY-----\nclient-private\n-----END PRIVATE KEY-----\n',
+      });
+      assert.deepEqual(eventTls[1], oauthTls[1]);
     });
 
     await suite.test('expired leases are recovered and stale claims cannot win', async () => {
@@ -252,6 +536,52 @@ async function columnExists(database, tableName, columnName) {
     ) as exists
   `.execute(database);
   return result.rows[0]?.exists === true;
+}
+
+function mtlsFixture({ credentialId, connectionRevision, crypto }) {
+  return {
+    id: credentialId,
+    widgetId: ids.widget,
+    encryptedBundle: crypto.encryptMtlsCredential({
+      caCertificatePem: '-----BEGIN CERTIFICATE-----\nca-public\n-----END CERTIFICATE-----\n',
+      certificateChainPem: '-----BEGIN CERTIFICATE-----\nclient-public\n-----END CERTIFICATE-----\n',
+      privateKeyPem: '-----BEGIN PRIVATE KEY-----\nclient-private\n-----END PRIVATE KEY-----\n',
+    }, ids.widget, credentialId),
+    caFingerprintSha256: 'a'.repeat(64),
+    clientFingerprintSha256: 'b'.repeat(64),
+    notBefore: new Date('2026-08-03T11:55:00.000Z'),
+    notAfter: new Date('2027-08-03T12:00:00.000Z'),
+    expectedConnectionRevision: connectionRevision,
+    now: new Date('2026-08-03T12:00:00.000Z'),
+  };
+}
+
+async function seedConsoleOwner(database) {
+  const now = new Date('2026-08-03T12:00:00.000Z');
+  await database.insertInto('users').values({
+    id: ids.user,
+    email: 'owner@example.test',
+    password_hash: 'unused-in-session-auth',
+    created_at: now,
+    updated_at: now,
+  }).execute();
+  await database.insertInto('workspaces').values({
+    id: ids.workspace,
+    owner_user_id: ids.user,
+    name: 'mTLS workspace',
+    created_at: now,
+    updated_at: now,
+  }).execute();
+  await database.updateTable('sites').set({ workspace_id: ids.workspace }).where('id', '=', ids.site).execute();
+  await database.insertInto('auth_sessions').values({
+    id: ids.authSession,
+    user_id: ids.user,
+    token_hash: hashSessionToken(consoleSessionToken),
+    created_at: now,
+    last_seen_at: now,
+    expires_at: new Date('2030-01-01T00:00:00.000Z'),
+    revoked_at: null,
+  }).execute();
 }
 
 async function seedConversation(database) {

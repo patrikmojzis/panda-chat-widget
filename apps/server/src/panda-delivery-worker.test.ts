@@ -79,6 +79,9 @@ test('delivery retry classification keeps transient failures retryable and rejec
   assert.equal(classifyDeliveryFailure(new PandaGatewayRequestError('event_rejected', { statusCode: 401 })).retryable, true);
   assert.equal(classifyDeliveryFailure(new PandaGatewayRequestError('event_rejected', { statusCode: 403 })).retryable, false);
   assert.equal(classifyDeliveryFailure(new PandaGatewayRequestError('oauth_token_rejected', { statusCode: 400 })).retryable, true);
+  assert.equal(classifyDeliveryFailure(new PandaGatewayRequestError('gateway_mtls_expired')).retryable, false);
+  assert.equal(classifyDeliveryFailure(new PandaGatewayRequestError('gateway_mtls_decrypt_failed')).retryable, false);
+  assert.equal(classifyDeliveryFailure(new PandaGatewayRequestError('gateway_mtls_rejected')).retryable, false);
   assert.equal(retryDelayMs(1, null, 0.5), 5_000);
   assert.equal(retryDelayMs(10, null, 0.5), 300_000);
   assert.equal(retryDelayMs(1, 60, 0), 60_000);

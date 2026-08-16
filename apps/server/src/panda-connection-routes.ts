@@ -1,11 +1,27 @@
+import { randomUUID } from 'node:crypto';
+
 import type { FastifyInstance } from 'fastify';
 
 import { requireAuthenticatedApi, requireUnsafeRequestCsrf, setNoStore } from './auth-guard.ts';
 import type { DatabaseClient } from './db.ts';
 import type { PandaConnectionCrypto } from './panda-connection-crypto.ts';
-import type { PandaGatewayClient } from './panda-gateway-client.ts';
+import type { PandaGatewayClient, PandaGatewayConnectionCredentials } from './panda-gateway-client.ts';
 import { PandaGatewayRequestError } from './panda-gateway-client.ts';
 import { normalizePandaGatewayBaseUrl } from './panda-gateway-url.ts';
+import type { PandaMtlsCertificateIssuer } from './panda-mtls-certificate.ts';
+import {
+  activatePendingPandaGatewayMtlsCredential,
+  deletePendingPandaGatewayMtlsCredential,
+  disablePandaGatewayMtls,
+  insertPendingPandaGatewayMtlsCredential,
+  readPandaGatewayMtlsCredential,
+  readPandaGatewayMtlsCredentials,
+  recordPandaGatewayMtlsCredentialTest,
+  type PandaGatewayMtlsCredential,
+} from './panda-mtls-credentials.ts';
+import {
+  pandaGatewayClientTlsIdentity,
+} from './panda-mtls-runtime.ts';
 import {
   deletePandaWidgetConnection,
   readPandaWidgetConnection,
@@ -18,6 +34,7 @@ import {
 export type PandaConnectionRouteOptions = {
   database: DatabaseClient;
   crypto: PandaConnectionCrypto | null;
+  certificateIssuer: PandaMtlsCertificateIssuer;
   gatewayClient: PandaGatewayClient;
   publicAppOrigin: string | null;
 };
@@ -81,6 +98,7 @@ export function registerPandaConnectionRoutes(app: FastifyInstance, options: Pan
     if (!options.crypto) return reply.status(503).send({ error: 'panda_gateway_platform_unavailable' });
     const connection = await readPandaWidgetConnection(options.database, owned.widgetId);
     if (!connection) return reply.status(409).send({ error: 'panda_connection_not_configured' });
+    const activeCredential = await readPandaGatewayMtlsCredential(options.database, owned.widgetId, 'active');
 
     try {
       const clientSecret = options.crypto.decryptClientSecret(
@@ -88,10 +106,14 @@ export function registerPandaConnectionRoutes(app: FastifyInstance, options: Pan
         connection.widgetId,
         connection.clientId,
       );
+      const clientTls = activeCredential
+        ? pandaGatewayClientTlsIdentity(options.crypto, activeCredential, connection.gatewayBaseUrl)
+        : undefined;
       await options.gatewayClient.acquireAccessToken({
         gatewayBaseUrl: connection.gatewayBaseUrl,
         clientId: connection.clientId,
         clientSecret,
+        ...(clientTls ? { clientTls } : {}),
       });
       await recordPandaConnectionTest(options.database, {
         widgetId: connection.widgetId,
@@ -99,6 +121,16 @@ export function registerPandaConnectionRoutes(app: FastifyInstance, options: Pan
         status: 'success',
         errorCode: null,
       });
+      if (activeCredential) {
+        await recordPandaGatewayMtlsCredentialTest(options.database, {
+          widgetId: connection.widgetId,
+          credentialId: activeCredential.id,
+          state: 'active',
+          status: 'success',
+          errorCode: null,
+          connectionRevision: connection.revision,
+        });
+      }
       return reply.send({ ok: true });
     } catch (error) {
       const code = safeConnectionErrorCode(error);
@@ -108,8 +140,151 @@ export function registerPandaConnectionRoutes(app: FastifyInstance, options: Pan
         status: 'failed',
         errorCode: code,
       });
+      if (activeCredential) {
+        await recordPandaGatewayMtlsCredentialTest(options.database, {
+          widgetId: connection.widgetId,
+          credentialId: activeCredential.id,
+          state: 'active',
+          status: 'failed',
+          errorCode: code,
+          connectionRevision: connection.revision,
+        });
+      }
       return reply.status(502).send({ error: 'panda_connection_test_failed', reason: code });
     }
+  });
+
+  app.post<ConnectionRoute>(`${path}/mtls/pending`, async (request, reply) => {
+    setNoStore(reply);
+    const owned = await authorizeOwnedWidget(options.database, request, reply, true);
+    if (!owned) return;
+    if (!options.crypto) return reply.status(503).send({ error: 'panda_gateway_platform_unavailable' });
+    const connection = await readPandaWidgetConnection(options.database, owned.widgetId);
+    if (!connection) return reply.status(409).send({ error: 'panda_connection_not_configured' });
+    const credentials = await readPandaGatewayMtlsCredentials(options.database, owned.widgetId);
+    if (credentials.pending) return reply.status(409).send({ error: 'panda_mtls_pending_exists' });
+
+    const credentialId = randomUUID();
+    const generated = await options.certificateIssuer.generate({
+      credentialId,
+      widgetId: owned.widgetId,
+    });
+    const result = await insertPendingPandaGatewayMtlsCredential(options.database, {
+      id: credentialId,
+      widgetId: owned.widgetId,
+      encryptedBundle: options.crypto.encryptMtlsCredential(generated.bundle, owned.widgetId, credentialId),
+      caFingerprintSha256: generated.caFingerprintSha256,
+      clientFingerprintSha256: generated.clientFingerprintSha256,
+      notBefore: generated.notBefore,
+      notAfter: generated.notAfter,
+      expectedConnectionRevision: connection.revision,
+    });
+    if (result === 'pending_exists') return reply.status(409).send({ error: 'panda_mtls_pending_exists' });
+    if (result === 'connection_missing') return reply.status(409).send({ error: 'panda_connection_not_configured' });
+    if (result === 'connection_changed') return reply.status(409).send({ error: 'panda_connection_changed' });
+    return reply.status(201).send(await connectionResponse(connection, options));
+  });
+
+  app.get<ConnectionRoute>(`${path}/mtls/pending/ca.pem`, async (request, reply) => {
+    setNoStore(reply);
+    const owned = await authorizeOwnedWidget(options.database, request, reply);
+    if (!owned) return;
+    if (!options.crypto) return reply.status(503).send({ error: 'panda_gateway_platform_unavailable' });
+    const pending = await readPandaGatewayMtlsCredential(options.database, owned.widgetId, 'pending');
+    if (!pending) return reply.status(404).send({ error: 'panda_mtls_pending_not_found' });
+    try {
+      const bundle = options.crypto.decryptMtlsCredential(pending.encryptedBundle, pending.widgetId, pending.id);
+      return reply
+        .type('application/x-pem-file')
+        .header('content-disposition', `attachment; filename="panda-widget-${owned.widgetId}-client-ca.pem"`)
+        .send(bundle.caCertificatePem);
+    } catch {
+      return reply.status(500).send({ error: 'panda_mtls_credentials_unavailable' });
+    }
+  });
+
+  app.post<ConnectionRoute>(`${path}/mtls/pending/test`, async (request, reply) => {
+    setNoStore(reply);
+    const owned = await authorizeOwnedWidget(options.database, request, reply, true);
+    if (!owned) return;
+    if (!options.crypto) return reply.status(503).send({ error: 'panda_gateway_platform_unavailable' });
+    const [connection, pending] = await Promise.all([
+      readPandaWidgetConnection(options.database, owned.widgetId),
+      readPandaGatewayMtlsCredential(options.database, owned.widgetId, 'pending'),
+    ]);
+    if (!connection) return reply.status(409).send({ error: 'panda_connection_not_configured' });
+    if (!pending) return reply.status(409).send({ error: 'panda_mtls_pending_not_found' });
+
+    try {
+      const clientSecret = options.crypto.decryptClientSecret(
+        connection.encryptedClientSecret,
+        connection.widgetId,
+        connection.clientId,
+      );
+      const clientTls = pandaGatewayClientTlsIdentity(options.crypto, pending, connection.gatewayBaseUrl);
+      const credentials = {
+        gatewayBaseUrl: connection.gatewayBaseUrl,
+        clientId: connection.clientId,
+        clientSecret,
+      };
+      await options.gatewayClient.acquireAccessToken({ ...credentials, clientTls });
+      if (await gatewayAcceptsCredentialsWithoutMtls(options.gatewayClient, credentials)) {
+        throw new PandaGatewayRequestError('gateway_mtls_not_enforced');
+      }
+      const recorded = await recordPandaGatewayMtlsCredentialTest(options.database, {
+        widgetId: owned.widgetId,
+        credentialId: pending.id,
+        state: 'pending',
+        status: 'success',
+        errorCode: null,
+        connectionRevision: connection.revision,
+      });
+      if (!recorded) return reply.status(409).send({ error: 'panda_mtls_pending_changed' });
+      return reply.send({ ok: true });
+    } catch (error) {
+      const code = safeConnectionErrorCode(error);
+      const recorded = await recordPandaGatewayMtlsCredentialTest(options.database, {
+        widgetId: owned.widgetId,
+        credentialId: pending.id,
+        state: 'pending',
+        status: 'failed',
+        errorCode: code,
+        connectionRevision: connection.revision,
+      });
+      if (!recorded) return reply.status(409).send({ error: 'panda_mtls_pending_changed' });
+      return reply.status(502).send({ error: 'panda_mtls_test_failed', reason: code });
+    }
+  });
+
+  app.post<ConnectionRoute>(`${path}/mtls/pending/activate`, async (request, reply) => {
+    setNoStore(reply);
+    const owned = await authorizeOwnedWidget(options.database, request, reply, true);
+    if (!owned) return;
+    const result = await activatePendingPandaGatewayMtlsCredential(options.database, owned.widgetId);
+    if (result === 'connection_missing') return reply.status(409).send({ error: 'panda_connection_not_configured' });
+    if (result === 'pending_missing') return reply.status(409).send({ error: 'panda_mtls_pending_not_found' });
+    if (result === 'pending_expired') return reply.status(409).send({ error: 'panda_mtls_pending_expired' });
+    if (result === 'pending_not_tested') return reply.status(409).send({ error: 'panda_mtls_pending_not_tested' });
+    const connection = await readPandaWidgetConnection(options.database, owned.widgetId);
+    return reply.send(await connectionResponse(connection, options));
+  });
+
+  app.delete<ConnectionRoute>(`${path}/mtls/pending`, async (request, reply) => {
+    setNoStore(reply);
+    const owned = await authorizeOwnedWidget(options.database, request, reply, true);
+    if (!owned) return;
+    await deletePendingPandaGatewayMtlsCredential(options.database, owned.widgetId);
+    return reply.status(204).send(null);
+  });
+
+  app.delete<ConnectionRoute>(`${path}/mtls`, async (request, reply) => {
+    setNoStore(reply);
+    const owned = await authorizeOwnedWidget(options.database, request, reply, true);
+    if (!owned) return;
+    const result = await disablePandaGatewayMtls(options.database, owned.widgetId);
+    return result === 'connection_missing'
+      ? reply.status(409).send({ error: 'panda_connection_not_configured' })
+      : reply.status(204).send(null);
   });
 }
 
@@ -144,9 +319,12 @@ async function authorizeOwnedWidget(
 }
 
 async function connectionResponse(connection: PandaWidgetConnection | null, options: PandaConnectionRouteOptions) {
-  const delivery = connection
-    ? await readDeliveryDiagnostics(options.database, connection.widgetId)
-    : emptyDeliveryDiagnostics();
+  const [delivery, mtlsCredentials] = connection
+    ? await Promise.all([
+        readDeliveryDiagnostics(options.database, connection.widgetId),
+        readPandaGatewayMtlsCredentials(options.database, connection.widgetId),
+      ])
+    : [emptyDeliveryDiagnostics(), { active: null, pending: null }];
   return {
     status: connection ? 'configured' as const : 'not_configured' as const,
     platformConfigured: Boolean(options.crypto && options.publicAppOrigin),
@@ -162,8 +340,48 @@ async function connectionResponse(connection: PandaWidgetConnection | null, opti
     lastTestStatus: connection?.lastTestStatus ?? null,
     lastTestedAt: connection?.lastTestedAt?.toISOString() ?? null,
     lastTestErrorCode: connection?.lastTestErrorCode ?? null,
+    mtls: mtlsResponse(mtlsCredentials.active, mtlsCredentials.pending),
     delivery,
   };
+}
+
+function mtlsResponse(active: PandaGatewayMtlsCredential | null, pending: PandaGatewayMtlsCredential | null) {
+  return {
+    status: active && pending
+      ? 'rotation_pending' as const
+      : active
+        ? 'active' as const
+        : pending
+          ? 'pending' as const
+          : 'disabled' as const,
+    active: credentialMetadata(active),
+    pending: credentialMetadata(pending),
+  };
+}
+
+function credentialMetadata(credential: PandaGatewayMtlsCredential | null) {
+  return credential ? {
+    id: credential.id,
+    caFingerprintSha256: credential.caFingerprintSha256,
+    clientFingerprintSha256: credential.clientFingerprintSha256,
+    notBefore: credential.notBefore.toISOString(),
+    notAfter: credential.notAfter.toISOString(),
+    lastTestStatus: credential.lastTestStatus,
+    lastTestedAt: credential.lastTestedAt?.toISOString() ?? null,
+    lastTestErrorCode: credential.lastTestErrorCode,
+  } : null;
+}
+
+async function gatewayAcceptsCredentialsWithoutMtls(
+  gatewayClient: PandaGatewayClient,
+  credentials: PandaGatewayConnectionCredentials,
+): Promise<boolean> {
+  try {
+    await gatewayClient.acquireAccessToken(credentials);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function readDeliveryDiagnostics(database: DatabaseClient, widgetId: string) {

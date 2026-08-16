@@ -17,6 +17,7 @@ test('DatabaseSchema exposes auth, workspace, and widget tables', () => {
     'messages',
     'panda_delivery_intents',
     'panda_widget_connections',
+    'panda_gateway_mtls_credentials',
   ] satisfies Array<keyof DatabaseSchema>;
 
   assert.deepEqual(tableNames, [
@@ -31,6 +32,7 @@ test('DatabaseSchema exposes auth, workspace, and widget tables', () => {
     'messages',
     'panda_delivery_intents',
     'panda_widget_connections',
+    'panda_gateway_mtls_credentials',
   ]);
 });
 

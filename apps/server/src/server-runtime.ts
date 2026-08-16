@@ -15,6 +15,7 @@ import {
 import { listen, type ListenOptions } from './listen.ts';
 import { createPandaConnectionCrypto } from './panda-connection-crypto.ts';
 import { createPandaGatewayClient } from './panda-gateway-client.ts';
+import { createPandaMtlsCertificateIssuer } from './panda-mtls-certificate.ts';
 import {
   startPandaDeliveryWorker,
   type PandaDeliveryWorker,
@@ -57,6 +58,7 @@ export async function startServerRuntime(dependencies: ServerRuntimeDependencies
     auth: config.auth,
     pandaGateway: {
       crypto,
+      certificateIssuer: createPandaMtlsCertificateIssuer(),
       gatewayClient,
       publicAppOrigin: config.pandaGateway.publicAppOrigin,
       deliveryPoke: () => pandaDeliveryWorker?.poke(),

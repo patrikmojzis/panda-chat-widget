@@ -17,6 +17,49 @@ test('Panda Gateway secrets are encrypted with widget and client-bound authentic
   assert.doesNotMatch(envelope, /super-secret/);
 });
 
+test('Panda Gateway mTLS bundles are encrypted with purpose, widget, and credential binding', () => {
+  const crypto = createPandaConnectionCrypto(Buffer.alloc(32, 5));
+  const bundle = {
+    caCertificatePem: '-----BEGIN CERTIFICATE-----\nY2E=\n-----END CERTIFICATE-----\n',
+    certificateChainPem: '-----BEGIN CERTIFICATE-----\nbGVhZg==\n-----END CERTIFICATE-----\n',
+    privateKeyPem: '-----BEGIN PRIVATE KEY-----\na2V5\n-----END PRIVATE KEY-----\n',
+  };
+  const envelope = crypto.encryptMtlsCredential(bundle, 'widget-1', 'credential-1');
+
+  assert.deepEqual(crypto.decryptMtlsCredential(envelope, 'widget-1', 'credential-1'), bundle);
+  assert.equal(envelope.includes('PRIVATE KEY'), false);
+  assert.throws(
+    () => crypto.decryptMtlsCredential(envelope, 'widget-2', 'credential-1'),
+    /Unable to decrypt Panda Gateway mTLS credential/,
+  );
+  assert.throws(
+    () => crypto.decryptMtlsCredential(envelope, 'widget-1', 'credential-2'),
+    /Unable to decrypt Panda Gateway mTLS credential/,
+  );
+  assert.throws(
+    () => crypto.decryptClientSecret(envelope, 'widget-1', 'credential-1'),
+    /Unable to decrypt Panda Gateway client secret/,
+  );
+  assert.throws(
+    () => crypto.decryptMtlsCredential(`${envelope}x`, 'widget-1', 'credential-1'),
+    /Unable to decrypt Panda Gateway mTLS credential/,
+  );
+  assert.throws(
+    () => crypto.decryptMtlsCredential('v1.not-an-envelope', 'widget-1', 'credential-1'),
+    /Unable to decrypt Panda Gateway mTLS credential/,
+  );
+  const malformed = crypto.encryptMtlsCredential({
+    ...bundle,
+    privateKeyPem: 'definitely-not-a-private-key',
+  }, 'widget-1', 'credential-malformed');
+  assert.throws(
+    () => crypto.decryptMtlsCredential(malformed, 'widget-1', 'credential-malformed'),
+    (error) => error instanceof Error &&
+      error.message === 'Unable to decrypt Panda Gateway mTLS credential' &&
+      !error.message.includes('definitely-not-a-private-key'),
+  );
+});
+
 test('per-widget reply tokens are random, prefixed, and represented by stable hashes', () => {
   const crypto = createPandaConnectionCrypto(Buffer.alloc(32, 3));
   const first = crypto.generateReplyToken();

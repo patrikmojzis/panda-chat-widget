@@ -6,6 +6,7 @@ import { buildApp } from './app.ts';
 import { hashSessionToken } from './auth-session.ts';
 import type { DatabaseClient } from './db.ts';
 import { createPandaConnectionCrypto } from './panda-connection-crypto.ts';
+import { createPandaMtlsCertificateIssuer } from './panda-mtls-certificate.ts';
 
 const NOW = new Date('2026-01-01T00:00:00.000Z');
 const EXPIRES_AT = new Date('2030-02-01T00:00:00.000Z');
@@ -439,6 +440,7 @@ function createPandaConnectionConsoleApp(fake: FakeConsoleWidgetSettingsDatabase
     auth: { now: () => NOW },
     pandaGateway: {
       crypto: createPandaConnectionCrypto(Buffer.alloc(32, 9)),
+      certificateIssuer: createPandaMtlsCertificateIssuer(),
       publicAppOrigin: 'https://chat.example.com',
       gatewayClient: {
         acquireAccessToken: async () => ({ accessToken: 'unused', expiresIn: 300 }),
@@ -1326,15 +1328,31 @@ test('Panda connection APIs enforce authentication, CSRF, and workspace ownershi
   const basePath = `/api/console/sites/${SITE_A}/widgets/${WIDGET_A}/panda-connection`;
 
   try {
-    const unauthenticated = await app.inject({ method: 'GET', url: basePath });
-    assert.equal(unauthenticated.statusCode, 401);
-    assert.deepEqual(unauthenticated.json(), { error: 'unauthenticated' });
+    for (const route of [
+      { method: 'GET', url: basePath },
+      { method: 'GET', url: `${basePath}/mtls/pending/ca.pem` },
+      { method: 'POST', url: `${basePath}/mtls/pending` },
+      { method: 'POST', url: `${basePath}/mtls/pending/test` },
+      { method: 'POST', url: `${basePath}/mtls/pending/activate` },
+      { method: 'DELETE', url: `${basePath}/mtls/pending` },
+      { method: 'DELETE', url: `${basePath}/mtls` },
+    ] as const) {
+      const unauthenticated = await app.inject(route);
+      assert.equal(unauthenticated.statusCode, 401);
+      assert.deepEqual(unauthenticated.json(), { error: 'unauthenticated' });
+      assert.equal(unauthenticated.headers['cache-control'], 'no-store');
+    }
 
     for (const route of [
       { method: 'PUT', url: basePath, payload: {} },
       { method: 'DELETE', url: basePath },
       { method: 'POST', url: `${basePath}/test` },
       { method: 'POST', url: `${basePath}/reply-token/rotate` },
+      { method: 'POST', url: `${basePath}/mtls/pending` },
+      { method: 'POST', url: `${basePath}/mtls/pending/test` },
+      { method: 'POST', url: `${basePath}/mtls/pending/activate` },
+      { method: 'DELETE', url: `${basePath}/mtls/pending` },
+      { method: 'DELETE', url: `${basePath}/mtls` },
     ] as const) {
       const response = await app.inject({ ...route, headers: { cookie: sessionCookie(TOKEN_A) } });
       assert.equal(response.statusCode, 403);

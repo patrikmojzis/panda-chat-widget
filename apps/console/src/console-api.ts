@@ -134,6 +134,11 @@ export type PandaWidgetConnection = {
   lastTestStatus: 'success' | 'failed' | null;
   lastTestedAt: string | null;
   lastTestErrorCode: string | null;
+  mtls: {
+    status: 'disabled' | 'pending' | 'active' | 'rotation_pending';
+    active: PandaGatewayMtlsCredentialMetadata | null;
+    pending: PandaGatewayMtlsCredentialMetadata | null;
+  };
   delivery: {
     queued: number;
     claimed: number;
@@ -143,6 +148,17 @@ export type PandaWidgetConnection = {
     latestFailure: { errorCode: string | null; httpStatus: number | null; failedAt: string | null } | null;
   };
   replyToken?: string | null;
+};
+
+export type PandaGatewayMtlsCredentialMetadata = {
+  id: string;
+  caFingerprintSha256: string;
+  clientFingerprintSha256: string;
+  notBefore: string;
+  notAfter: string;
+  lastTestStatus: 'success' | 'failed' | null;
+  lastTestedAt: string | null;
+  lastTestErrorCode: string | null;
 };
 
 export type SavePandaWidgetConnectionInput = {
@@ -309,6 +325,42 @@ export function disconnectPandaWidgetConnection(siteId: string, widgetId: string
 
 export function testPandaWidgetConnection(siteId: string, widgetId: string): Promise<{ ok: true }> {
   return apiRequest(`${pandaConnectionPath(siteId, widgetId)}/test`, { method: 'POST' });
+}
+
+export function generatePendingPandaMtlsCredential(
+  siteId: string,
+  widgetId: string,
+): Promise<PandaWidgetConnection> {
+  return apiRequest(`${pandaConnectionPath(siteId, widgetId)}/mtls/pending`, { method: 'POST' });
+}
+
+export async function downloadPendingPandaMtlsCa(siteId: string, widgetId: string): Promise<Blob> {
+  const response = await fetch(`${pandaConnectionPath(siteId, widgetId)}/mtls/pending/ca.pem`, {
+    credentials: 'include',
+    headers: { accept: 'application/x-pem-file' },
+    method: 'GET',
+  });
+  if (!response.ok) throw new ApiError(response.status);
+  return response.blob();
+}
+
+export function testPendingPandaMtlsCredential(siteId: string, widgetId: string): Promise<{ ok: true }> {
+  return apiRequest(`${pandaConnectionPath(siteId, widgetId)}/mtls/pending/test`, { method: 'POST' });
+}
+
+export function activatePendingPandaMtlsCredential(
+  siteId: string,
+  widgetId: string,
+): Promise<PandaWidgetConnection> {
+  return apiRequest(`${pandaConnectionPath(siteId, widgetId)}/mtls/pending/activate`, { method: 'POST' });
+}
+
+export function cancelPendingPandaMtlsCredential(siteId: string, widgetId: string): Promise<void> {
+  return apiRequest(`${pandaConnectionPath(siteId, widgetId)}/mtls/pending`, { method: 'DELETE' });
+}
+
+export function disablePandaMtls(siteId: string, widgetId: string): Promise<void> {
+  return apiRequest(`${pandaConnectionPath(siteId, widgetId)}/mtls`, { method: 'DELETE' });
 }
 
 export function rotatePandaWidgetReplyToken(siteId: string, widgetId: string): Promise<{ replyToken: string }> {

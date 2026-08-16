@@ -12,6 +12,7 @@ export type ConversationStatus = 'open' | 'closed';
 export type MessageSender = 'visitor' | 'agent' | 'system';
 export type PandaDeliveryIntentStatus = 'queued' | 'claimed' | 'sent' | 'replied' | 'failed';
 export type PandaConnectionTestStatus = 'success' | 'failed';
+export type PandaGatewayMtlsCredentialState = 'pending' | 'active';
 
 export type UsersTable = {
   id: Generated<string>;
@@ -140,6 +141,23 @@ export type PandaWidgetConnectionsTable = {
   updated_at: Timestamp;
 };
 
+export type PandaGatewayMtlsCredentialsTable = {
+  id: Generated<string>;
+  widget_id: string;
+  state: PandaGatewayMtlsCredentialState;
+  encrypted_bundle: string;
+  ca_fingerprint_sha256: string;
+  client_fingerprint_sha256: string;
+  not_before: Timestamp;
+  not_after: Timestamp;
+  last_test_status: ColumnType<PandaConnectionTestStatus | null, PandaConnectionTestStatus | null | undefined, PandaConnectionTestStatus | null>;
+  last_tested_at: NullableTimestamp;
+  last_test_error_code: NullableText;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+  activated_at: NullableTimestamp;
+};
+
 export type PublicWriteRateLimitBucketsTable = {
   bucket_key: string;
   route: string;
@@ -159,6 +177,7 @@ export type DatabaseSchema = {
   conversations: ConversationsTable;
   messages: MessagesTable;
   panda_delivery_intents: PandaDeliveryIntentsTable;
+  panda_gateway_mtls_credentials: PandaGatewayMtlsCredentialsTable;
   panda_widget_connections: PandaWidgetConnectionsTable;
   public_write_rate_limit_buckets: PublicWriteRateLimitBucketsTable;
 };

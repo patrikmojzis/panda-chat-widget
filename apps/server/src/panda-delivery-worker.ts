@@ -11,12 +11,20 @@ import {
   PandaGatewayRequestError,
   type PandaGatewayAccessToken,
   type PandaGatewayClient,
+  type PandaGatewayClientTlsIdentity,
 } from './panda-gateway-client.ts';
+import { readActivePandaGatewayClientTls } from './panda-mtls-runtime.ts';
 import { PANDA_REPLY_INGRESS_PATH } from './panda-reply-routes.ts';
 import { readPandaWidgetConnection, type PandaWidgetConnection } from './panda-widget-connections.ts';
 
 const MAX_ATTEMPTS = 10;
 const TOKEN_EXPIRY_SKEW_MS = 30_000;
+const TERMINAL_MTLS_FAILURES = new Set([
+  'gateway_mtls_decrypt_failed',
+  'gateway_mtls_expired',
+  'gateway_mtls_origin_mismatch',
+  'gateway_mtls_rejected',
+]);
 
 export type PandaDeliveryWorker = {
   poke(): void;
@@ -106,15 +114,20 @@ async function deliverIntent(
   intent: ClaimedPandaDeliveryIntent,
 ): Promise<void> {
   try {
-    const [connection, visitorMessage] = await Promise.all([
-      readPandaWidgetConnection(options.database, intent.widgetId),
+    const connection = await readPandaWidgetConnection(options.database, intent.widgetId);
+    if (!connection) throw new DeliveryFailure('connection_missing', true);
+    const [visitorMessage, clientTls] = await Promise.all([
       options.database
         .selectFrom('messages')
         .select(['id', 'conversation_id', 'sender', 'client_message_id', 'body', 'created_at'])
         .where('id', '=', intent.visitorMessageId)
         .executeTakeFirst(),
+      readActivePandaGatewayClientTls(options.database, options.crypto, {
+        widgetId: connection.widgetId,
+        gatewayBaseUrl: connection.gatewayBaseUrl,
+        ...(options.now ? { now: options.now() } : {}),
+      }),
     ]);
-    if (!connection) throw new DeliveryFailure('connection_missing', true);
     if (
       !visitorMessage || visitorMessage.sender !== 'visitor' ||
       visitorMessage.conversation_id !== intent.conversationId ||
@@ -133,20 +146,20 @@ async function deliverIntent(
       options.publicAppOrigin,
     );
 
-    let accessToken = await tokenCache.get(connection);
+    let accessToken = await tokenCache.get(connection, clientTls);
     let result;
     try {
       result = await options.gatewayClient.sendEvent(
-        { gatewayBaseUrl: connection.gatewayBaseUrl },
+        { gatewayBaseUrl: connection.gatewayBaseUrl, ...(clientTls ? { clientTls } : {}) },
         accessToken,
         event,
       );
     } catch (error) {
       if (!(error instanceof PandaGatewayRequestError) || error.statusCode !== 401) throw error;
       tokenCache.invalidate(connection.widgetId);
-      accessToken = await tokenCache.get(connection);
+      accessToken = await tokenCache.get(connection, clientTls);
       result = await options.gatewayClient.sendEvent(
-        { gatewayBaseUrl: connection.gatewayBaseUrl },
+        { gatewayBaseUrl: connection.gatewayBaseUrl, ...(clientTls ? { clientTls } : {}) },
         accessToken,
         event,
       );
@@ -236,7 +249,10 @@ export function classifyDeliveryFailure(error: unknown): {
   if (error instanceof PandaGatewayRequestError) {
     const status = error.statusCode;
     const isOauth = error.code.startsWith('oauth_');
-    const retryable = isOauth || status === null || status === 401 || status === 408 || status === 425 || status === 429 || status >= 500;
+    const terminalMtlsFailure = TERMINAL_MTLS_FAILURES.has(error.code);
+    const retryable = !terminalMtlsFailure && (
+      isOauth || status === null || status === 401 || status === 408 || status === 425 || status === 429 || status >= 500
+    );
     return {
       code: error.code,
       httpStatus: status,
@@ -274,7 +290,7 @@ export class PandaGatewayTokenCache {
     this.now = now;
   }
 
-  async get(connection: PandaWidgetConnection): Promise<string> {
+  async get(connection: PandaWidgetConnection, clientTls?: PandaGatewayClientTlsIdentity): Promise<string> {
     const nowMs = (this.now?.() ?? new Date()).getTime();
     const existing = this.entries.get(connection.widgetId);
     if (existing?.revision === connection.revision && existing.expiresAt - TOKEN_EXPIRY_SKEW_MS > nowMs) {
@@ -283,7 +299,7 @@ export class PandaGatewayTokenCache {
     const pendingKey = `${connection.widgetId}:${connection.revision}`;
     let request = this.pending.get(pendingKey);
     if (!request) {
-      request = this.acquire(connection);
+      request = this.acquire(connection, clientTls);
       this.pending.set(pendingKey, request);
     }
     try {
@@ -297,7 +313,10 @@ export class PandaGatewayTokenCache {
     this.entries.delete(widgetId);
   }
 
-  private async acquire(connection: PandaWidgetConnection): Promise<PandaGatewayAccessToken> {
+  private async acquire(
+    connection: PandaWidgetConnection,
+    clientTls?: PandaGatewayClientTlsIdentity,
+  ): Promise<PandaGatewayAccessToken> {
     const secret = this.crypto.decryptClientSecret(
       connection.encryptedClientSecret,
       connection.widgetId,
@@ -307,6 +326,7 @@ export class PandaGatewayTokenCache {
       gatewayBaseUrl: connection.gatewayBaseUrl,
       clientId: connection.clientId,
       clientSecret: secret,
+      ...(clientTls ? { clientTls } : {}),
     });
     const expiresAt = (this.now?.() ?? new Date()).getTime() + token.expiresIn * 1_000;
     this.entries.set(connection.widgetId, { revision: connection.revision, token, expiresAt });

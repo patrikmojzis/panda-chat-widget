@@ -65,6 +65,19 @@ Widgets without a usable connection reject new messages with HTTP 503 and `PANDA
 
 Gateway targets are public HTTPS only. The server rejects credentials in URLs, redirects, private/loopback/link-local/metadata/reserved addresses, mixed public/private DNS answers, and DNS rebinding on new connections.
 
+### Optional per-widget mTLS
+
+Each saved Gateway connection can add a platform-generated client identity under **Transport security**. Setup is deliberately staged:
+
+1. Generate a pending identity and download its public CA certificate.
+2. Configure the dedicated public Gateway hostname to require that CA on only `/oauth/token` and `/v1/events` (including the saved path prefix).
+3. Run **Test certificate**. The test passes only when the request with the pending certificate succeeds and the control request without one fails.
+4. Activate the identity. Activation is a hard cut and invalidates the cached OAuth token; there is no fallback to the previous client certificate.
+
+Rotation keeps the active identity in service while creating a pending one. Trust both public CAs at the proxy, test and activate the pending identity, then remove the old CA. Changing the Gateway origin deletes both identities and requires setup again.
+
+The platform creates a unique ECDSA P-256 CA and client certificate for every identity. The CA certificate, client chain, and PKCS#8 client key share one AES-256-GCM envelope bound to the widget and credential IDs. The private key is never shown, downloaded, or accepted as input. The same `PANDA_GATEWAY_CREDENTIALS_MASTER_KEY` protects OAuth secrets and mTLS material, so back up that key separately from PostgreSQL. Full Caddy, Nginx, Tailscale, rotation, and recovery guidance is in [`docs/deployment.md`](docs/deployment.md).
+
 ## Reply API and CLI
 
 Agents submit one correlated reply to:
@@ -140,7 +153,7 @@ Common commands:
 | `TRUST_PROXY` | `false` | Enable only behind a trusted reverse proxy. |
 | `PUBLIC_WRITE_RATE_LIMIT_MAX` | `60` | Public write limit per fixed window. |
 | `PUBLIC_WRITE_RATE_LIMIT_WINDOW_MS` | `60000` | Public rate-limit window. |
-| `PANDA_GATEWAY_CREDENTIALS_MASTER_KEY` | unset | Platform-owned base64url encoding of exactly 32 random bytes; required to save/decrypt widget OAuth secrets. |
+| `PANDA_GATEWAY_CREDENTIALS_MASTER_KEY` | unset | Platform-owned base64url encoding of exactly 32 random bytes; required to save/decrypt widget OAuth secrets and per-widget mTLS identities. |
 | `PUBLIC_APP_ORIGIN` | `https://${DOMAIN}` when `DOMAIN` exists | Trusted platform origin placed in Gateway reply callbacks. |
 
 There are deliberately no global Gateway base URL, event type, OAuth credential, or reply-token environment variables.

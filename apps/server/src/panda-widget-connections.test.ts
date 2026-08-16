@@ -33,6 +33,7 @@ test('connection updates preserve secrets and tokens, while client ID changes re
   const crypto = createPandaConnectionCrypto(Buffer.alloc(32, 6));
   const encrypted = crypto.encryptClientSecret('secret-1', 'widget-1', 'client-1');
   const existing = {
+    gateway_base_url: 'https://panda.example.com',
     oauth_client_id: 'client-1',
     oauth_client_secret_encrypted: encrypted,
     reply_token_hash: 'existing-token-hash',

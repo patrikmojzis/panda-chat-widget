@@ -4,6 +4,7 @@ import test from 'node:test';
 
 import { buildApp } from './app.ts';
 import { createPandaConnectionCrypto } from './panda-connection-crypto.ts';
+import { createPandaMtlsCertificateIssuer } from './panda-mtls-certificate.ts';
 import { createConversationMessageEventEmitter } from './message-events.ts';
 import type { ConversationStatus, DatabaseClient, MessageSender, PandaDeliveryIntentStatus } from './db.ts';
 import type { AllowedDomainRecord } from './origin-domain.ts';
@@ -721,6 +722,7 @@ function buildMessageApp(fake: FakeDatabase, options: {
     ...(options.messageEvents ? { messageEvents: options.messageEvents } : {}),
     pandaGateway: {
       crypto: TEST_CRYPTO,
+      certificateIssuer: createPandaMtlsCertificateIssuer(),
       publicAppOrigin: 'https://chat.example.com',
       gatewayClient: {
         acquireAccessToken: async () => { throw new Error('not called from visitor request'); },

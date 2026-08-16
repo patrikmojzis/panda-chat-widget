@@ -14,3 +14,4 @@ Current migrations:
 - `0008_panda_delivery_intent_replies.ts` adds the terminal `replied` state and timestamp used by authenticated Panda reply ingress.
 - `0009_panda_widget_connections.ts` adds encrypted per-widget Gateway/OAuth metadata and hashed per-widget reply credentials.
 - `0010_panda_gateway_delivery.ts` replaces placeholder routing with leased Gateway delivery, retry, sent, failed, and diagnostics state.
+- `0011_panda_gateway_mtls_credentials.ts` adds encrypted, staged per-widget Gateway client certificates with one active and one pending identity.
