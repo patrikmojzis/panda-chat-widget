@@ -1,6 +1,6 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { request as httpsRequest } from 'node:https';
-import { BlockList, isIP } from 'node:net';
+import { BlockList, isIP, type LookupFunction } from 'node:net';
 
 import { appendPandaGatewayPath } from './panda-gateway-url.ts';
 
@@ -186,9 +186,7 @@ async function requestJson(input: JsonRequest): Promise<JsonResponse> {
         cert: input.clientTls.certificateChainPem,
         key: input.clientTls.privateKeyPem,
       } : {}),
-      lookup: (_hostname, _options, callback) => {
-        callback(null, selected.address, selected.family);
-      },
+      lookup: createPinnedLookup(selected),
     }, (response) => {
       const statusCode = response.statusCode ?? 0;
       if (statusCode >= 300 && statusCode < 400) {
@@ -230,6 +228,16 @@ async function requestJson(input: JsonRequest): Promise<JsonResponse> {
     });
     request.end(input.body);
   });
+}
+
+export function createPinnedLookup(selected: ResolvedAddress): LookupFunction {
+  return (_hostname, options, callback) => {
+    if (options.all) {
+      callback(null, [selected]);
+      return;
+    }
+    callback(null, selected.address, selected.family);
+  };
 }
 
 function assertClientTlsOrigin(url: URL, clientTls: PandaGatewayClientTlsIdentity | undefined): void {

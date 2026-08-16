@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   assertPublicResolvedAddresses,
+  createPinnedLookup,
   createPandaGatewayClient,
   isPublicAddress,
   PandaGatewayRequestError,
@@ -46,6 +47,19 @@ test('Gateway address validation rejects private, metadata, reserved, mixed, and
     () => resolvePublicAddresses('[::1]'),
     (error) => error instanceof PandaGatewayRequestError && error.code === 'gateway_private_address',
   );
+});
+
+test('Gateway DNS pinning supports Node single and all-address lookup contracts', async () => {
+  const lookup = createPinnedLookup({ address: '8.8.8.8', family: 4 });
+  const invoke = (all: boolean) => new Promise<{ address: string | object[]; family: number | undefined }>((resolve, reject) => {
+    lookup('panda.example.com', { all }, (error, address, family) => {
+      if (error) reject(error);
+      else resolve({ address, family });
+    });
+  });
+
+  assert.deepEqual(await invoke(false), { address: '8.8.8.8', family: 4 });
+  assert.deepEqual(await invoke(true), { address: [{ address: '8.8.8.8', family: 4 }], family: undefined });
 });
 
 test('Gateway client sends exact OAuth, mTLS, and wake event contracts', async () => {
