@@ -1,4 +1,4 @@
-import { type FormEvent, type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type FormEvent, type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   applyWidgetChatMessage,
   createWidgetChatMessagesState,
@@ -29,11 +29,13 @@ import {
 import type { WidgetPublicKeyState } from './widget-public-key';
 import { resolveWidgetTheme } from './widget-theme';
 import { getOrCreateWidgetVisitorKey } from './widget-visitor-identity';
+import type { WidgetShellHandshake } from './widget-shell-handshake';
 
 type AppProps = {
   widgetPublicKey: WidgetPublicKeyState;
   bootstrapBaseHref: string;
   onShellReady?: () => void;
+  shellHandshake: WidgetShellHandshake;
 };
 
 type WidgetChatState =
@@ -59,8 +61,13 @@ function initialBootstrapState(publicKey: string | null): WidgetBootstrapLoadSta
   return publicKey ? { status: 'loading' } : { status: 'missing_key' };
 }
 
-export function App({ widgetPublicKey, bootstrapBaseHref, onShellReady }: AppProps) {
+export function App({ widgetPublicKey, bootstrapBaseHref, onShellReady, shellHandshake }: AppProps) {
   const publicKey = publicKeyFromState(widgetPublicKey);
+  const shellAuth = useSyncExternalStore(
+    shellHandshake.subscribe,
+    shellHandshake.getSnapshot,
+    shellHandshake.getSnapshot,
+  );
   const [bootstrapState, setBootstrapState] = useState<WidgetBootstrapLoadState>(() =>
     initialBootstrapState(publicKey),
   );
@@ -79,9 +86,19 @@ export function App({ widgetPublicKey, bootstrapBaseHref, onShellReady }: AppPro
       };
     }
 
+    if (!shellAuth.embedOrigin) {
+      setBootstrapState({ status: 'loading' });
+      return () => {
+        isCurrent = false;
+      };
+    }
+
     setBootstrapState({ status: 'loading' });
 
-    void loadWidgetBootstrap(publicKey, { baseHref: bootstrapBaseHref }).then((nextState) => {
+    void loadWidgetBootstrap(publicKey, {
+      baseHref: bootstrapBaseHref,
+      embedOrigin: shellAuth.embedOrigin,
+    }).then((nextState) => {
       if (isCurrent) {
         setBootstrapState(nextState);
       }
@@ -90,11 +107,15 @@ export function App({ widgetPublicKey, bootstrapBaseHref, onShellReady }: AppPro
     return () => {
       isCurrent = false;
     };
-  }, [bootstrapBaseHref, publicKey]);
+  }, [bootstrapBaseHref, publicKey, shellAuth.embedOrigin]);
 
   return (
     <main className="widget-shell" aria-label="Panda chat widget" data-state={bootstrapState.status}>
-      <BootstrapPlaceholder state={bootstrapState} bootstrapBaseHref={bootstrapBaseHref} />
+      <BootstrapPlaceholder
+        state={bootstrapState}
+        bootstrapBaseHref={bootstrapBaseHref}
+        shellAuth={shellAuth}
+      />
     </main>
   );
 }
@@ -102,9 +123,10 @@ export function App({ widgetPublicKey, bootstrapBaseHref, onShellReady }: AppPro
 type BootstrapPlaceholderProps = {
   state: WidgetBootstrapLoadState;
   bootstrapBaseHref: string;
+  shellAuth: ReturnType<WidgetShellHandshake['getSnapshot']>;
 };
 
-function BootstrapPlaceholder({ state, bootstrapBaseHref }: BootstrapPlaceholderProps) {
+function BootstrapPlaceholder({ state, bootstrapBaseHref, shellAuth }: BootstrapPlaceholderProps) {
   if (state.status === 'missing_key') {
     return <WidgetStateMessage tone="error" title="Chat is not ready" body="Please try again later." role="alert" />;
   }
@@ -117,15 +139,23 @@ function BootstrapPlaceholder({ state, bootstrapBaseHref }: BootstrapPlaceholder
     return <WidgetStateMessage tone="error" title="Chat is unavailable" body="Please try again later." role="alert" />;
   }
 
-  return <WelcomeState bootstrap={state.bootstrap} bootstrapBaseHref={bootstrapBaseHref} />;
+  if (state.bootstrap.auth.policy === 'require-authenticated' && shellAuth.auth !== 'authenticated') {
+    if (shellAuth.auth === 'signing-in' || shellAuth.auth === 'anonymous') {
+      return <WidgetStateMessage tone="loading" title="Signing you in…" body="This should only take a moment." />;
+    }
+    return <WidgetStateMessage tone="error" title="Chat authentication failed" body="Refresh the page and try again." role="alert" />;
+  }
+
+  return <WelcomeState bootstrap={state.bootstrap} bootstrapBaseHref={bootstrapBaseHref} shellAuth={shellAuth} />;
 }
 
 type WelcomeStateProps = {
   bootstrap: WidgetBootstrapResponse;
   bootstrapBaseHref: string;
+  shellAuth: ReturnType<WidgetShellHandshake['getSnapshot']>;
 };
 
-function WelcomeState({ bootstrap, bootstrapBaseHref }: WelcomeStateProps) {
+function WelcomeState({ bootstrap, bootstrapBaseHref, shellAuth }: WelcomeStateProps) {
   const { assistant, theme: themeConfig, welcome } = bootstrap.config;
   const theme = resolveWidgetTheme(themeConfig);
 
@@ -144,6 +174,8 @@ function WelcomeState({ bootstrap, bootstrapBaseHref }: WelcomeStateProps) {
         assistantName={assistant.displayName}
         welcomeTitle={welcome.title}
         welcomeSubtitle={welcome.subtitle}
+        identityToken={shellAuth.identityToken}
+        embedOrigin={shellAuth.embedOrigin}
       />
     </section>
   );
@@ -155,9 +187,11 @@ type WidgetChatProps = {
   assistantName: string;
   welcomeTitle: string;
   welcomeSubtitle: string;
+  identityToken: string | null;
+  embedOrigin: string | null;
 };
 
-function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeSubtitle }: WidgetChatProps) {
+function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeSubtitle, identityToken, embedOrigin }: WidgetChatProps) {
   const [chatState, setChatState] = useState<WidgetChatState>({ status: 'loading' });
   const [initializationAttempt, setInitializationAttempt] = useState(0);
   const [draftMessage, setDraftMessage] = useState('');
@@ -238,19 +272,24 @@ function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeS
       try {
         let visitorKey = visitorKeyRef.current;
 
-        if (visitorKey?.publicKey !== publicKey) {
+        if (!identityToken && visitorKey?.publicKey !== publicKey) {
           visitorKey = { publicKey, visitorKey: getOrCreateWidgetVisitorKey(publicKey) };
           visitorKeyRef.current = visitorKey;
         }
 
-        const visitorSessionResponse = await createWidgetVisitorSession(publicKey, visitorKey.visitorKey, { baseHref });
+        const requestOptions = { baseHref, identityToken, embedOrigin };
+        const visitorSessionResponse = await createWidgetVisitorSession(
+          publicKey,
+          identityToken ? null : visitorKey!.visitorKey,
+          requestOptions,
+        );
 
         if (!isCurrent) {
           return;
         }
 
         const conversationResponse = await createWidgetConversation(publicKey, visitorSessionResponse.visitorSession.id, {
-          baseHref,
+          ...requestOptions,
         });
 
         if (!isCurrent) {
@@ -260,7 +299,7 @@ function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeS
         const messageListResponse = await listWidgetMessages(publicKey, {
           visitorSessionId: visitorSessionResponse.visitorSession.id,
           conversationId: conversationResponse.conversation.id,
-        }, { baseHref });
+        }, requestOptions);
         const messageState = createWidgetChatMessagesState(
           conversationResponse.conversation.id,
           messageListResponse.messages,
@@ -284,6 +323,8 @@ function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeS
           afterSeq: messageState.latestSeq,
         }, {
           baseHref,
+          identityToken,
+          embedOrigin,
           onMessage: (message) => {
             setChatState((currentState) => mergeLiveMessage(currentState, message));
           },
@@ -305,7 +346,7 @@ function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeS
       isCurrent = false;
       subscription?.close();
     };
-  }, [baseHref, publicKey, initializationAttempt]);
+  }, [baseHref, publicKey, identityToken, embedOrigin, initializationAttempt]);
 
   useLayoutEffect(() => {
     const previousReadyConversation = previousReadyConversationRef.current;
@@ -456,7 +497,7 @@ function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeS
         conversationId: attempt.conversationId,
         clientMessageId: attempt.clientMessageId,
         body: attempt.normalizedBody,
-      }, { baseHref });
+      }, { baseHref, identityToken, embedOrigin });
 
       if (pendingSendAttemptRef.current === attempt) {
         pendingSendAttemptRef.current = null;

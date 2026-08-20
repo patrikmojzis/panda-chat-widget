@@ -58,6 +58,7 @@ test('findWidgetByPublicKey returns server-owned fields for an enabled public wi
       id: 'widget-id',
       siteId: 'site-id',
       publicKey: 'demo-local-widget',
+      authPolicy: 'allow-anonymous',
     },
   });
 });

@@ -13,7 +13,11 @@ if (!rootElement) {
 
 const widgetPublicKey = readWidgetPublicKey(window.location.search);
 const bootstrapBaseHref = window.location.href;
-const shellHandshake = installWidgetShellHandshake(window);
+const shellHandshake = installWidgetShellHandshake(
+  window,
+  widgetPublicKey.status === 'configured' ? widgetPublicKey.publicKey : null,
+  bootstrapBaseHref,
+);
 
 createRoot(rootElement).render(
   <StrictMode>
@@ -21,6 +25,7 @@ createRoot(rootElement).render(
       widgetPublicKey={widgetPublicKey}
       bootstrapBaseHref={bootstrapBaseHref}
       onShellReady={shellHandshake.markShellReady}
+      shellHandshake={shellHandshake}
     />
   </StrictMode>,
 );

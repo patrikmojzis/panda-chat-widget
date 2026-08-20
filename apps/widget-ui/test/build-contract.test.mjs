@@ -40,6 +40,8 @@ function loadModule(compiledSource, globals = {}) {
       module,
       URL,
       URLSearchParams,
+      AbortController,
+      TextDecoder,
       ...globals,
     },
     { timeout: 1000 },
@@ -174,7 +176,7 @@ ${chatSource}`, ownerOnlyLocalDeliveryPattern);
 });
 
 test('widget shell installs the shared exact-origin handshake before render and signals after commit', () => {
-  assert.match(mainSource, /installWidgetShellHandshake\(window\)/);
+  assert.match(mainSource, /installWidgetShellHandshake\(\s*window,\s*widgetPublicKey\.status === 'configured'/);
   assert.match(mainSource, /onShellReady=\{shellHandshake\.markShellReady\}/);
   assert.match(appSource, /useLayoutEffect\(\(\) => \{\s*onShellReady\?\.\(\);/);
   assert.match(handshakeSource, /pendingProtocolEvent/);
@@ -580,7 +582,7 @@ ${stylesSource}`, /style=|cssText|dangerouslySetInnerHTML|innerHTML|insertAdjace
 });
 
 test('loaded bootstrap renders config-driven welcome text and chat safely', () => {
-  assert.match(appSource, /<WelcomeState bootstrap=\{state\.bootstrap\} bootstrapBaseHref=\{bootstrapBaseHref\} \/>/);
+  assert.match(appSource, /<WelcomeState bootstrap=\{state\.bootstrap\} bootstrapBaseHref=\{bootstrapBaseHref\} shellAuth=\{shellAuth\} \/>/);
   assert.match(appSource, /assistant\.displayName/);
   assert.match(appSource, /welcome\.title/);
   assert.match(appSource, /welcome\.subtitle/);
@@ -815,35 +817,15 @@ test('widget refresh flow reuses visitor identity, conversation, and message his
   ]);
 });
 
-test('widget EventSource client keeps SSE live while catch-up polling advances from latest seq', async () => {
+test('widget authenticated fetch SSE emits messages without putting the token in the URL', async () => {
   const { subscribeToWidgetMessages } = loadModule(compiledChatModule);
   const receivedMessages = [];
   const readyEvents = [];
   const calls = [];
   const intervals = [];
   const clearedIntervals = [];
-  const instances = [];
-  const responses = [
-    [],
-    [sampleMessage({ id: 'message-4', seq: 4, sender: 'agent', body: 'Catch-up poll' })],
-  ];
-
-  class FakeEventSource {
-    constructor(url) {
-      this.url = url;
-      this.listeners = {};
-      this.closed = false;
-      instances.push(this);
-    }
-
-    addEventListener(event, listener) {
-      this.listeners[event] = listener;
-    }
-
-    close() {
-      this.closed = true;
-    }
-  }
+  const encoder = new TextEncoder();
+  const streamMessage = sampleMessage({ id: 'message-3', seq: 3, sender: 'agent', body: 'Stream reply' });
 
   const subscription = subscribeToWidgetMessages('demo-local-widget', {
     visitorSessionId: 'visitor-session-1',
@@ -851,14 +833,27 @@ test('widget EventSource client keeps SSE live while catch-up polling advances f
     afterSeq: 2,
   }, {
     baseHref: 'https://customer.example/widget.html?publicKey=demo-local-widget',
-    EventSourceImpl: FakeEventSource,
+    identityToken: 'signed.identity.token',
+    embedOrigin: 'https://hub.example.com',
     fetchImpl: async (input, init) => {
       calls.push({ input: String(input), init });
-
+      if (String(input).includes('/messages/events?')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({}),
+          body: new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode(`event: message\ndata: ${JSON.stringify({ message: streamMessage })}\n\n`));
+              controller.close();
+            },
+          }),
+        };
+      }
       return {
         ok: true,
         status: 200,
-        json: async () => ({ messages: responses.shift() ?? [] }),
+        json: async () => ({ messages: [] }),
       };
     },
     pollIntervalMs: 25,
@@ -871,43 +866,30 @@ test('widget EventSource client keeps SSE live while catch-up polling advances f
     onReady: () => readyEvents.push('ready'),
   });
 
-  assert.equal(instances.length, 1);
-  assert.equal(
-    instances[0].url,
-    'https://customer.example/api/widgets/demo-local-widget/messages/events?visitorSessionId=visitor-session-1&conversationId=conversation-1&afterSeq=2',
-  );
-  assert.deepEqual(intervals.map((interval) => interval.milliseconds), [25]);
-  assert.equal(instances[0].closed, false);
   await flushAsyncWork();
   assert.equal(
     calls[0].input,
-    'https://customer.example/api/widgets/demo-local-widget/messages?visitorSessionId=visitor-session-1&conversationId=conversation-1&afterSeq=2',
+    'https://customer.example/api/widgets/demo-local-widget/messages/events?visitorSessionId=visitor-session-1&conversationId=conversation-1&afterSeq=2',
   );
-  assert.equal(instances[0].closed, false);
-
-  instances[0].listeners.message({ data: JSON.stringify({ message: sampleMessage({ id: 'message-3', seq: 3 }) }) });
-  instances[0].listeners.ready({});
-  intervals[0].listener();
-  await flushAsyncWork();
-
+  assert.equal(calls[0].init.headers.Authorization, 'Bearer signed.identity.token');
+  assert.equal(calls[0].init.headers['X-Panda-Embed-Origin'], 'https://hub.example.com');
+  assert.doesNotMatch(calls[0].input, /signed\.identity\.token/);
+  assert.deepEqual(receivedMessages.map((message) => ({ id: message.id, seq: message.seq })), [
+    { id: 'message-3', seq: 3 },
+  ]);
+  assert.deepEqual(readyEvents, ['ready']);
+  assert.deepEqual(intervals.map((interval) => interval.milliseconds), [25]);
   assert.equal(
     calls[1].input,
     'https://customer.example/api/widgets/demo-local-widget/messages?visitorSessionId=visitor-session-1&conversationId=conversation-1&afterSeq=3',
   );
-  assert.deepEqual(receivedMessages.map((message) => ({ id: message.id, seq: message.seq })), [
-    { id: 'message-3', seq: 3 },
-    { id: 'message-4', seq: 4 },
-  ]);
-  assert.deepEqual(readyEvents, ['ready']);
-  assert.equal(instances[0].closed, false);
 
   subscription.close();
 
-  assert.equal(instances[0].closed, true);
   assert.deepEqual(clearedIntervals, [1]);
 });
 
-test('widget subscription polls with latest seq when EventSource is unavailable and cleans up timers', async () => {
+test('widget subscription falls back to authenticated polling when fetch SSE fails and cleans up timers', async () => {
   const { applyWidgetChatMessage, createWidgetChatMessagesState, subscribeToWidgetMessages } = loadModule(compiledChatModule);
   const receivedMessages = [];
   const calls = [];
@@ -923,6 +905,10 @@ test('widget subscription polls with latest seq when EventSource is unavailable 
   const fetchImpl = async (input, init) => {
     calls.push({ input: String(input), init });
 
+    if (String(input).includes('/messages/events?')) {
+      throw new Error('stream unavailable');
+    }
+
     return {
       ok: true,
       status: 200,
@@ -936,6 +922,7 @@ test('widget subscription polls with latest seq when EventSource is unavailable 
     afterSeq: 2,
   }, {
     baseHref: 'https://customer.example/widget.html?publicKey=demo-local-widget',
+    identityToken: 'signed.identity.token',
     fetchImpl,
     pollIntervalMs: 25,
     setIntervalImpl: (listener, milliseconds) => {
@@ -946,13 +933,16 @@ test('widget subscription polls with latest seq when EventSource is unavailable 
     onMessage: (message) => receivedMessages.push(message),
   });
 
+  await flushAsyncWork();
   assert.deepEqual(intervals.map((interval) => interval.milliseconds), [25]);
   await flushAsyncWork();
 
   assert.equal(
-    calls[0].input,
+    calls[1].input,
     'https://customer.example/api/widgets/demo-local-widget/messages?visitorSessionId=visitor-session-1&conversationId=conversation-1&afterSeq=2',
   );
+  assert.equal(calls[0].init.headers.Authorization, 'Bearer signed.identity.token');
+  assert.equal(calls[1].init.headers.Authorization, 'Bearer signed.identity.token');
   assert.deepEqual(receivedMessages.map((message) => ({ id: message.id, seq: message.seq })), [
     { id: 'message-3', seq: 3 },
   ]);
@@ -961,7 +951,7 @@ test('widget subscription polls with latest seq when EventSource is unavailable 
   await flushAsyncWork();
 
   assert.equal(
-    calls[1].input,
+    calls[2].input,
     'https://customer.example/api/widgets/demo-local-widget/messages?visitorSessionId=visitor-session-1&conversationId=conversation-1&afterSeq=3',
   );
 
@@ -980,33 +970,14 @@ test('widget subscription polls with latest seq when EventSource is unavailable 
 
   intervals[0].listener();
   await flushAsyncWork();
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
 });
 
-test('widget subscription closes EventSource on error without adding duplicate catch-up timers', async () => {
+test('closing a widget subscription aborts authenticated fetch SSE without starting polling', async () => {
   const { subscribeToWidgetMessages } = loadModule(compiledChatModule);
   const calls = [];
-  const errorEvents = [];
   const intervals = [];
   const clearedIntervals = [];
-  const instances = [];
-
-  class FakeEventSource {
-    constructor(url) {
-      this.url = url;
-      this.listeners = {};
-      this.closed = false;
-      instances.push(this);
-    }
-
-    addEventListener(event, listener) {
-      this.listeners[event] = listener;
-    }
-
-    close() {
-      this.closed = true;
-    }
-  }
 
   const subscription = subscribeToWidgetMessages('demo-local-widget', {
     visitorSessionId: 'visitor-session-1',
@@ -1014,15 +985,10 @@ test('widget subscription closes EventSource on error without adding duplicate c
     afterSeq: 5,
   }, {
     baseHref: 'https://customer.example/widget.html?publicKey=demo-local-widget',
-    EventSourceImpl: FakeEventSource,
-    fetchImpl: async (input, init) => {
+    identityToken: 'signed.identity.token',
+    fetchImpl: (input, init) => {
       calls.push({ input: String(input), init });
-
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({ messages: [] }),
-      };
+      return new Promise(() => {});
     },
     pollIntervalMs: 50,
     setIntervalImpl: (listener, milliseconds) => {
@@ -1031,37 +997,20 @@ test('widget subscription closes EventSource on error without adding duplicate c
     },
     clearIntervalImpl: (intervalId) => clearedIntervals.push(intervalId),
     onMessage: () => undefined,
-    onError: () => errorEvents.push('error'),
   });
 
-  assert.equal(instances.length, 1);
-  assert.equal(instances[0].closed, false);
-  assert.deepEqual(intervals.map((interval) => interval.milliseconds), [50]);
   await flushAsyncWork();
   assert.equal(
     calls[0].input,
-    'https://customer.example/api/widgets/demo-local-widget/messages?visitorSessionId=visitor-session-1&conversationId=conversation-1&afterSeq=5',
+    'https://customer.example/api/widgets/demo-local-widget/messages/events?visitorSessionId=visitor-session-1&conversationId=conversation-1&afterSeq=5',
   );
-
-  instances[0].listeners.error({});
-  await flushAsyncWork();
-
-  assert.deepEqual(errorEvents, ['error']);
-  assert.equal(instances[0].closed, true);
-  assert.deepEqual(intervals.map((interval) => interval.milliseconds), [50]);
-  assert.equal(calls.length, 1);
-
-  intervals[0].listener();
-  await flushAsyncWork();
-
-  assert.equal(calls.length, 2);
-  assert.equal(
-    calls[1].input,
-    'https://customer.example/api/widgets/demo-local-widget/messages?visitorSessionId=visitor-session-1&conversationId=conversation-1&afterSeq=5',
-  );
+  assert.equal(calls[0].init.headers.Authorization, 'Bearer signed.identity.token');
+  assert.equal(calls[0].init.signal.aborted, false);
+  assert.deepEqual(intervals, []);
 
   subscription.close();
-  assert.deepEqual(clearedIntervals, [1]);
+  assert.equal(calls[0].init.signal.aborted, true);
+  assert.deepEqual(clearedIntervals, []);
 });
 
 test('widget chat message state orders, deduplicates, tracks latest seq, and ignores other conversations', () => {

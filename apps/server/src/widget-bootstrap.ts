@@ -1,9 +1,10 @@
 import type { FastifyInstance } from 'fastify';
 
-import type { DatabaseClient } from './db.ts';
+import type { DatabaseClient, WidgetAuthPolicy } from './db.ts';
 import { matchOriginToAllowedDomains, type AllowedDomainRecord } from './origin-domain.ts';
 import { readPublicWidgetKey, type InvalidWidgetRequestErrorResponse } from './request-validation.ts';
 import { findWidgetByPublicKey } from './widget-lookup.ts';
+import { readWidgetEmbedOrigin } from './widget-request-origin.ts';
 
 export type WidgetBootstrapRouteOptions = {
   database: DatabaseClient;
@@ -61,6 +62,9 @@ export type WidgetBootstrapResponse = {
     domain: string;
   };
   config: WidgetBootstrapConfig;
+  auth: {
+    policy: WidgetAuthPolicy;
+  };
 };
 
 export type WidgetBootstrapErrorResponse =
@@ -103,7 +107,7 @@ export function registerWidgetBootstrapRoutes(app: FastifyInstance, options: Wid
     }
 
     const allowedDomains = await loadEnabledAllowedDomains(options.database, widgetLookup.widget.id);
-    const originMatch = matchOriginToAllowedDomains(request.headers.origin, allowedDomains);
+    const originMatch = matchOriginToAllowedDomains(readWidgetEmbedOrigin(request.headers), allowedDomains);
 
     if (!originMatch.allowed) {
       return reply.status(403).send({ error: 'origin_not_allowed', reason: originMatch.reason });
@@ -120,6 +124,7 @@ export function registerWidgetBootstrapRoutes(app: FastifyInstance, options: Wid
         domain: originMatch.domain,
       },
       config,
+      auth: { policy: widgetLookup.widget.authPolicy },
     });
   });
 }

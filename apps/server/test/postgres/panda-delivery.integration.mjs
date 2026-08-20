@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import test from 'node:test';
 
 import { sql } from 'kysely';
@@ -23,6 +24,7 @@ import { runPandaDeliveryBatch } from '../../dist/panda-delivery-worker.js';
 import { PandaGatewayRequestError } from '../../dist/panda-gateway-client.js';
 import { applyPandaReplyIngressPayloadV1 } from '../../dist/panda-reply-ingress.js';
 import { readPandaWidgetConnection, savePandaWidgetConnection } from '../../dist/panda-widget-connections.js';
+import { saveWidgetIdentityConfiguration } from '../../dist/widget-identity.js';
 
 const databaseUrl = process.env.PANDA_WIDGET_TEST_DATABASE_URL;
 
@@ -66,6 +68,15 @@ test('PostgreSQL Panda delivery lifecycle', async (suite) => {
       assert.equal(await columnExists(database, 'widgets', 'panda_route_handle'), false);
       assert.equal(await columnExists(database, 'panda_delivery_intents', 'route_handle_snapshot'), false);
       assert.equal(await tableExists(database, 'panda_gateway_mtls_credentials'), true);
+      assert.equal(await tableExists(database, 'widget_identity_providers'), true);
+      assert.equal(await tableExists(database, 'authenticated_visitors'), true);
+      assert.equal(await columnExists(database, 'widgets', 'auth_policy'), true);
+
+      assertMigrationSuccess(await migrator.migrateDown());
+      assert.equal(await tableExists(database, 'widget_identity_providers'), false);
+      assert.equal(await tableExists(database, 'authenticated_visitors'), false);
+      assert.equal(await columnExists(database, 'widgets', 'auth_policy'), false);
+      assert.equal(await tableExists(database, 'panda_gateway_mtls_credentials'), true);
 
       assertMigrationSuccess(await migrator.migrateDown());
       assert.equal(await tableExists(database, 'panda_gateway_mtls_credentials'), false);
@@ -78,6 +89,96 @@ test('PostgreSQL Panda delivery lifecycle', async (suite) => {
 
       assertMigrationSuccess(await migrator.migrateDown());
       assert.equal(await tableExists(database, 'panda_widget_connections'), false);
+    });
+
+    await suite.test('authenticated identities recover one account session and cannot cross account boundaries', async () => {
+      await migrateFresh(database);
+      const crypto = createPandaConnectionCrypto(Buffer.alloc(32, 7));
+      await database.insertInto('sites').values({ id: ids.site, name: 'Identity site' }).execute();
+      await database.insertInto('widgets').values({
+        id: ids.widget,
+        site_id: ids.site,
+        public_key: 'identity-widget',
+        name: 'Identity widget',
+      }).execute();
+      await database.insertInto('allowed_domains').values({
+        widget_id: ids.widget,
+        domain: 'hub.example.com',
+        enabled: true,
+      }).execute();
+      const configured = await saveWidgetIdentityConfiguration(database, crypto, {
+        widgetId: ids.widget,
+        authPolicy: 'require-authenticated',
+        issuer: 'urn:metabase:test-site',
+      });
+      assert.ok(configured.identitySecret);
+
+      const app = buildApp({
+        database,
+        pandaGateway: {
+          crypto,
+          publicAppOrigin: 'https://chat.example.com',
+          gatewayClient: {
+            acquireAccessToken: async () => ({ accessToken: 'unused', expiresIn: 300 }),
+            sendEvent: async () => ({ eventId: 'unused', replayed: false }),
+          },
+        },
+      });
+      const url = '/api/widgets/identity-widget';
+      const originHeaders = { origin: 'https://hub.example.com' };
+      const firstToken = signIdentityJwt(configured.identitySecret, {
+        iss: 'urn:metabase:test-site',
+        aud: 'identity-widget',
+        sub: 'user-1',
+        name: 'First User',
+        email: 'first@example.com',
+      });
+      const secondToken = signIdentityJwt(configured.identitySecret, {
+        iss: 'urn:metabase:test-site',
+        aud: 'identity-widget',
+        sub: 'user-2',
+        name: 'Second User',
+        email: 'second@example.com',
+      });
+
+      try {
+        const anonymous = await app.inject({
+          method: 'POST',
+          url: `${url}/visitor-session`,
+          headers: originHeaders,
+          payload: {},
+        });
+        assert.equal(anonymous.statusCode, 401);
+
+        const firstHeaders = { ...originHeaders, authorization: `Bearer ${firstToken}` };
+        const firstBrowser = await app.inject({ method: 'POST', url: `${url}/visitor-session`, headers: firstHeaders, payload: {} });
+        const otherBrowser = await app.inject({ method: 'POST', url: `${url}/visitor-session`, headers: firstHeaders, payload: {} });
+        assert.equal(firstBrowser.statusCode, 200);
+        assert.equal(otherBrowser.statusCode, 200);
+        assert.equal(otherBrowser.json().visitorSession.id, firstBrowser.json().visitorSession.id);
+
+        const firstConversation = await app.inject({
+          method: 'POST',
+          url: `${url}/conversations`,
+          headers: firstHeaders,
+          payload: { visitorSessionId: firstBrowser.json().visitorSession.id },
+        });
+        assert.equal(firstConversation.statusCode, 200);
+
+        const secondHeaders = { ...originHeaders, authorization: `Bearer ${secondToken}` };
+        const secondVisitor = await app.inject({ method: 'POST', url: `${url}/visitor-session`, headers: secondHeaders, payload: {} });
+        assert.equal(secondVisitor.statusCode, 200);
+        assert.notEqual(secondVisitor.json().visitorSession.id, firstBrowser.json().visitorSession.id);
+
+        const guessedRead = await app.inject({
+          method: 'GET',
+          url: `${url}/messages?visitorSessionId=${firstBrowser.json().visitorSession.id}&conversationId=${firstConversation.json().conversation.id}`,
+          headers: secondHeaders,
+        });
+        assert.equal(guessedRead.statusCode, 404);
+      } finally {
+        await app.close();
+      }
     });
 
     await suite.test('mTLS credentials enforce connection ownership, state uniqueness, hard-cut rotation, and cascade deletion', async () => {
@@ -629,4 +730,13 @@ async function seedIntent(database, sequence) {
     .where('visitor_message_id', '=', messageId)
     .executeTakeFirstOrThrow();
   return { intentId: row.id, messageId, clientMessageId };
+}
+
+function signIdentityJwt(secret, claims) {
+  const now = Math.floor(Date.now() / 1_000);
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({ ...claims, iat: now, exp: now + 300 })).toString('base64url');
+  const signingInput = `${header}.${payload}`;
+  const signature = createHmac('sha256', secret).update(signingInput).digest('base64url');
+  return `${signingInput}.${signature}`;
 }

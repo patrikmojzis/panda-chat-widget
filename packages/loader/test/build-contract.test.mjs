@@ -29,16 +29,16 @@ test('ESM entry source remains side-effect-free', async () => {
   assert.match(source, /PandaChatWidgetError/);
 });
 
-test('classic source retains globals without prohibited bridge or auth methods', async () => {
+test('classic source retains globals and delegates authenticated control to the core', async () => {
   const source = await readFile(new URL('../src/classic.ts', import.meta.url), 'utf8');
   assert.match(source, /PandaChatWidgetLoader/);
   assert.match(source, /PandaChatWidgetConfig/);
   assert.match(source, /PandaChatWidget/);
   assert.match(source, /data-public-key|data-widget-key|data-site-key/);
-  assert.doesNotMatch(source, /postMessage|signIn|signOut/);
+  assert.doesNotMatch(source, /postMessage/);
 });
 
-test('production source exposes no auth method or public test hook spill', async () => {
+test('production source exposes no public test hook spill', async () => {
   const sourceFiles = [
     '../src/types.ts', '../src/errors.ts', '../src/core.ts',
     '../src/normalize.ts', '../src/lease.ts', '../src/driver.ts',
@@ -46,7 +46,6 @@ test('production source exposes no auth method or public test hook spill', async
   ];
   for (const file of sourceFiles) {
     const source = await readFile(new URL(file, import.meta.url), 'utf8');
-    assert.doesNotMatch(source, /signIn|signOut/, `${file} has prohibited auth API spill`);
     assert.doesNotMatch(source, /__test|testHook|testDriver/, `${file} exposes a test hook`);
   }
 });
@@ -83,10 +82,13 @@ test('fresh public artifacts exist and have their intended module formats', asyn
   assert.doesNotMatch(classic, /^export |^import /m);
 });
 
-test('public declarations expose no internal controller, test seam, or auth methods', async () => {
+test('public declarations expose auth without internal controller or test seams', async () => {
   const declaration = await readFile(new URL('../dist/index.d.ts', import.meta.url), 'utf8');
+  const typeDeclaration = await readFile(new URL('../dist/types.d.ts', import.meta.url), 'utf8');
   assert.match(declaration, /PandaChatWidgetLifecycle/);
   assert.match(declaration, /PandaChatWidgetError/);
   assert.match(declaration, /createPandaChatWidget/);
-  assert.doesNotMatch(declaration, /createWidgetInstance|createWidgetController|createIframeDriver|signIn|signOut|__test/);
+  assert.match(typeDeclaration, /signIn/);
+  assert.match(typeDeclaration, /signOut/);
+  assert.doesNotMatch(declaration, /createWidgetInstance|createWidgetController|createIframeDriver|__test/);
 });

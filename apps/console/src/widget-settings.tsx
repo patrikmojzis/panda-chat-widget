@@ -11,10 +11,13 @@ import {
   downloadPendingPandaMtlsCa,
   generatePendingPandaMtlsCredential,
   getPandaWidgetConnection,
+  getWidgetIdentityProvider,
   getWidgetSettings,
   listWidgetDomains,
   rotatePandaWidgetReplyToken,
+  rotateWidgetIdentitySecret,
   savePandaWidgetConnection,
+  saveWidgetIdentityProvider,
   testPendingPandaMtlsCredential,
   testPandaWidgetConnection,
   updateWidgetDomain,
@@ -24,6 +27,7 @@ import {
   type ConsoleAllowedDomain,
   type ConsoleWidgetSettings,
   type UpdateWidgetSettingsInput,
+  type WidgetIdentityProvider,
 } from './console-api';
 
 type WidgetSettingsState =
@@ -69,6 +73,11 @@ type PandaConnectionDraft = {
   clientSecret: string;
 };
 
+type IdentityDraft = {
+  authPolicy: WidgetIdentityProvider['authPolicy'];
+  issuer: string;
+};
+
 type NavigateHandler = (path: string) => void;
 
 export function WidgetSettingsPage({
@@ -86,8 +95,12 @@ export function WidgetSettingsPage({
   const [pandaConnection, setPandaConnection] = useState<PandaWidgetConnection | null>(null);
   const [connectionDraft, setConnectionDraft] = useState<PandaConnectionDraft>(emptyConnectionDraft());
   const [oneTimeReplyToken, setOneTimeReplyToken] = useState<string | null>(null);
+  const [identityProvider, setIdentityProvider] = useState<WidgetIdentityProvider | null>(null);
+  const [identityDraft, setIdentityDraft] = useState<IdentityDraft>({ authPolicy: 'allow-anonymous', issuer: '' });
+  const [oneTimeIdentitySecret, setOneTimeIdentitySecret] = useState<string | null>(null);
   const [submitState, setSubmitState] = useState<SubmitState>('idle');
   const [connectionSubmitState, setConnectionSubmitState] = useState<SubmitState>('idle');
+  const [identitySubmitState, setIdentitySubmitState] = useState<SubmitState>('idle');
   const [mtlsSubmitState, setMtlsSubmitState] = useState<SubmitState>('idle');
   const [domainSubmitState, setDomainSubmitState] = useState<SubmitState>('idle');
   const [widgetManageState, setWidgetManageState] = useState<SubmitState>('idle');
@@ -100,10 +113,11 @@ export function WidgetSettingsPage({
 
     async function loadWidgetSettings() {
       try {
-        const [settings, domains, connection] = await Promise.all([
+        const [settings, domains, connection, identity] = await Promise.all([
           getWidgetSettings(siteId, widgetId),
           listWidgetDomains(siteId, widgetId),
           getPandaWidgetConnection(siteId, widgetId),
+          getWidgetIdentityProvider(siteId, widgetId),
         ]);
 
         if (isCurrent) {
@@ -112,6 +126,9 @@ export function WidgetSettingsPage({
           setPandaConnection(connection);
           setConnectionDraft(connectionDraftFromConnection(connection));
           setOneTimeReplyToken(null);
+          setIdentityProvider(identity);
+          setIdentityDraft(identityDraftFromProvider(identity));
+          setOneTimeIdentitySecret(null);
           setCopiedSnippet(null);
           setDomainPendingDeleteId(null);
         }
@@ -127,6 +144,7 @@ export function WidgetSettingsPage({
     setState({ status: 'loading' });
     setForm(null);
     setPandaConnection(null);
+    setIdentityProvider(null);
     setConnectionDraft(emptyConnectionDraft());
     void loadWidgetSettings();
 
@@ -210,6 +228,36 @@ export function WidgetSettingsPage({
       } else {
         setConnectionSubmitState('error');
       }
+    }
+  }
+
+  async function handleIdentitySubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!identityDraft.issuer.trim()) return;
+    setIdentitySubmitState('submitting');
+    try {
+      const identity = await saveWidgetIdentityProvider(siteId, widgetId, identityDraft);
+      setIdentityProvider(identity);
+      setIdentityDraft(identityDraftFromProvider(identity));
+      setOneTimeIdentitySecret(identity.identitySecret ?? null);
+      setIdentitySubmitState('idle');
+      toast.success('Identity provider saved');
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) setState({ status: 'notFound' });
+      else setIdentitySubmitState('error');
+    }
+  }
+
+  async function handleIdentitySecretRotate() {
+    setIdentitySubmitState('submitting');
+    try {
+      const identity = await rotateWidgetIdentitySecret(siteId, widgetId);
+      setIdentityProvider(identity);
+      setOneTimeIdentitySecret(identity.identitySecret ?? null);
+      setIdentitySubmitState('idle');
+      toast.success('Identity secret rotated');
+    } catch {
+      setIdentitySubmitState('error');
     }
   }
 
@@ -470,7 +518,7 @@ export function WidgetSettingsPage({
     );
   }
 
-  if (state.status === 'error' || !form || !pandaConnection) {
+  if (state.status === 'error' || !form || !pandaConnection || !identityProvider) {
     return (
       <Alert variant="destructive" aria-live="assertive" className="max-w-[940px]">
         <AlertCircle className="size-4" />
@@ -549,6 +597,7 @@ export function WidgetSettingsPage({
         <TabsList variant="line" className="h-auto w-full max-w-full justify-start overflow-x-auto border-b" aria-label="Widget settings sections">
           <TabsTrigger className="flex-none px-3" value="copy">Design</TabsTrigger>
           <TabsTrigger className="flex-none px-3" value="connection">Connection</TabsTrigger>
+          <TabsTrigger className="flex-none px-3" value="identity">Identity</TabsTrigger>
           <TabsTrigger className="flex-none px-3" value="domains">Domains</TabsTrigger>
           <TabsTrigger className="flex-none px-3" value="install">Install</TabsTrigger>
         </TabsList>
@@ -602,6 +651,60 @@ export function WidgetSettingsPage({
                 </div>
               </CardContent>
             </form>
+          </Card>
+        </TabsContent>
+
+        <TabsContent className="pt-4" value="identity">
+          <Card className="shadow-none" aria-labelledby="identity-provider-title" aria-busy={identitySubmitState === 'submitting'}>
+            <CardHeader className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 id="identity-provider-title" className="font-semibold leading-none tracking-tight">Authenticated visitors</h3>
+                <Badge variant={identityProvider.secretConfigured ? 'secondary' : 'outline'}>
+                  {identityProvider.secretConfigured ? 'Configured' : 'Not configured'}
+                </Badge>
+              </div>
+              <CardDescription>Trust short-lived HS256 identity tokens from an application such as Intelligence Hub.</CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-4">
+              {!identityProvider.platformConfigured ? (
+                <Alert variant="destructive">
+                  <AlertCircle className="size-4" />
+                  <AlertTitle>Identity encryption unavailable</AlertTitle>
+                  <AlertDescription>Configure PANDA_GATEWAY_CREDENTIALS_MASTER_KEY before saving an identity provider.</AlertDescription>
+                </Alert>
+              ) : null}
+              <form className="grid gap-4" onSubmit={handleIdentitySubmit}>
+                <FieldGroup className="gap-4 sm:grid sm:grid-cols-2">
+                  <Field>
+                    <FieldLabel htmlFor="widget-auth-policy">Authentication policy</FieldLabel>
+                    <Select value={identityDraft.authPolicy} onValueChange={(authPolicy: IdentityDraft['authPolicy']) => setIdentityDraft({ ...identityDraft, authPolicy })} disabled={identitySubmitState === 'submitting'}>
+                      <SelectTrigger id="widget-auth-policy" className="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="allow-anonymous">Allow anonymous</SelectItem>
+                        <SelectItem value="require-authenticated">Require authenticated</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="widget-identity-issuer">Trusted issuer</FieldLabel>
+                    <Input id="widget-identity-issuer" autoComplete="off" placeholder="urn:metabase:site-uuid" value={identityDraft.issuer} onChange={(event) => setIdentityDraft({ ...identityDraft, issuer: event.currentTarget.value })} disabled={identitySubmitState === 'submitting'} />
+                  </Field>
+                </FieldGroup>
+                <div className="flex flex-wrap gap-2">
+                  <Button type="submit" disabled={identitySubmitState === 'submitting' || !identityProvider.platformConfigured || !identityDraft.issuer.trim()}>Save identity provider</Button>
+                  <Button variant="outline" type="button" onClick={() => void handleIdentitySecretRotate()} disabled={identitySubmitState === 'submitting' || !identityProvider.secretConfigured}>Rotate secret</Button>
+                </div>
+              </form>
+              <FormStatus id="widget-identity-error" state={identitySubmitState} error="Identity provider operation failed. Check the issuer and platform encryption key." />
+              {identityProvider.previousSecretValidUntil ? <p className="text-xs text-muted-foreground">Previous secret accepted until {formatDate(identityProvider.previousSecretValidUntil)}.</p> : null}
+              {oneTimeIdentitySecret ? (
+                <div className="grid gap-3 rounded-xl border bg-muted/20 p-4">
+                  <strong className="text-sm">Copy this signing secret now—it will not be shown again.</strong>
+                  <Textarea readOnly className="font-mono text-xs" value={oneTimeIdentitySecret} aria-label="One-time identity signing secret" />
+                  <Button variant="outline" type="button" onClick={() => void copyText(oneTimeIdentitySecret, () => undefined, 'Identity secret copied')}>Copy secret</Button>
+                </div>
+              ) : null}
+            </CardContent>
           </Card>
         </TabsContent>
 
@@ -951,6 +1054,13 @@ function formFromSettings(settings: ConsoleWidgetSettings): WidgetSettingsForm {
 
 function emptyConnectionDraft(): PandaConnectionDraft {
   return { gatewayBaseUrl: '', eventType: '', clientId: '', clientSecret: '' };
+}
+
+function identityDraftFromProvider(provider: WidgetIdentityProvider): IdentityDraft {
+  return {
+    authPolicy: provider.authPolicy,
+    issuer: provider.issuer ?? '',
+  };
 }
 
 function connectionDraftFromConnection(connection: PandaWidgetConnection): PandaConnectionDraft {

@@ -14,6 +14,7 @@ export type MessageSender = 'visitor' | 'agent' | 'system';
 export type PandaDeliveryIntentStatus = 'queued' | 'claimed' | 'sent' | 'replied' | 'failed';
 export type PandaConnectionTestStatus = 'success' | 'failed';
 export type PandaGatewayMtlsCredentialState = 'pending' | 'active';
+export type WidgetAuthPolicy = 'allow-anonymous' | 'require-authenticated';
 
 export type UsersTable = {
   id: Generated<string>;
@@ -63,6 +64,7 @@ export type WidgetsTable = {
   theme_color_mode: Generated<string>;
   theme_accent: Generated<string>;
   theme_radius: Generated<string>;
+  auth_policy: Generated<WidgetAuthPolicy>;
   enabled: Generated<boolean>;
   created_at: Timestamp;
   updated_at: Timestamp;
@@ -80,6 +82,28 @@ export type VisitorSessionsTable = {
   id: Generated<string>;
   widget_id: string;
   visitor_key: string;
+  authenticated_visitor_id: Generated<string | null>;
+  created_at: Timestamp;
+  last_seen_at: Timestamp;
+};
+
+export type WidgetIdentityProvidersTable = {
+  widget_id: string;
+  issuer: string;
+  active_secret_encrypted: string;
+  previous_secret_encrypted: NullableText;
+  previous_secret_valid_until: NullableTimestamp;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+};
+
+export type AuthenticatedVisitorsTable = {
+  id: Generated<string>;
+  widget_id: string;
+  issuer: string;
+  subject: string;
+  display_name: string;
+  email: string;
   created_at: Timestamp;
   last_seen_at: Timestamp;
 };
@@ -174,6 +198,8 @@ export type DatabaseSchema = {
   sites: SitesTable;
   widgets: WidgetsTable;
   allowed_domains: AllowedDomainsTable;
+  widget_identity_providers: WidgetIdentityProvidersTable;
+  authenticated_visitors: AuthenticatedVisitorsTable;
   visitor_sessions: VisitorSessionsTable;
   conversations: ConversationsTable;
   messages: MessagesTable;

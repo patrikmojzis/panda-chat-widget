@@ -16,10 +16,15 @@ import {
 import { readPublicWidgetKey, type InvalidWidgetRequestErrorResponse } from './request-validation.ts';
 import { loadEnabledAllowedDomains } from './widget-bootstrap.ts';
 import { findWidgetByPublicKey } from './widget-lookup.ts';
+import type { PandaConnectionCrypto } from './panda-connection-crypto.ts';
+import { authenticateWidgetRequest, getOrCreateAuthenticatedVisitorSession } from './widget-identity.ts';
+import { readWidgetEmbedOrigin } from './widget-request-origin.ts';
+import { sendWidgetIdentityError } from './widget-identity-routes.ts';
 
 export type VisitorSessionRouteOptions = {
   database: DatabaseClient;
   publicWriteRateLimit: PublicWriteRateLimitHook;
+  identityCrypto: PandaConnectionCrypto | null;
 };
 
 export type VisitorSession = VisitorSessionCreateResponse['visitorSession'];
@@ -66,12 +71,6 @@ export function registerVisitorSessionRoutes(app: FastifyInstance, options: Visi
       return reply.status(400).send({ error: 'invalid_widget_request', reason: publicKey.reason });
     }
 
-    const visitorKey = parseVisitorKey(readVisitorKey(request.body));
-
-    if (visitorKey.status === 'invalid') {
-      return reply.status(400).send({ error: 'invalid_visitor_key', reason: visitorKey.reason });
-    }
-
     const widgetLookup = await findWidgetByPublicKey(options.database, publicKey.publicKey);
 
     if (widgetLookup.status === 'not_found') {
@@ -82,28 +81,61 @@ export function registerVisitorSessionRoutes(app: FastifyInstance, options: Visi
       return reply.status(403).send({ error: 'widget_disabled', reason: widgetLookup.reason });
     }
 
+    if (widgetLookup.widget.authPolicy === 'require-authenticated' && !request.headers.authorization) {
+      return sendWidgetIdentityError(reply, 'auth_required');
+    }
+
+    const prevalidatedVisitorKey = request.headers.authorization
+      ? null
+      : parseVisitorKey(readVisitorKey(request.body));
+    if (prevalidatedVisitorKey?.status === 'invalid') {
+      return reply.status(400).send({ error: 'invalid_visitor_key', reason: prevalidatedVisitorKey.reason });
+    }
+
     const allowedDomains = await loadEnabledAllowedDomains(options.database, widgetLookup.widget.id);
-    const originMatch = matchOriginToAllowedDomains(request.headers.origin, allowedDomains);
+    const originMatch = matchOriginToAllowedDomains(readWidgetEmbedOrigin(request.headers), allowedDomains);
 
     if (!originMatch.allowed) {
       return reply.status(403).send({ error: 'origin_not_allowed', reason: originMatch.reason });
+    }
+
+    const identity = await authenticateWidgetRequest(options.database, options.identityCrypto, {
+      widgetId: widgetLookup.widget.id,
+      publicKey: widgetLookup.widget.publicKey,
+      authPolicy: widgetLookup.widget.authPolicy,
+      authorization: request.headers.authorization,
+    });
+    if (identity.status === 'error') return sendWidgetIdentityError(reply, identity.error);
+
+    const visitorKey = identity.status === 'anonymous'
+      ? (prevalidatedVisitorKey ?? parseVisitorKey(readVisitorKey(request.body)))
+      : null;
+    if (visitorKey?.status === 'invalid') {
+      return reply.status(400).send({ error: 'invalid_visitor_key', reason: visitorKey.reason });
     }
 
     const rateLimit = await options.publicWriteRateLimit({
       route: 'visitor_session_create',
       publicKey: widgetLookup.widget.publicKey,
       clientAddress: request.ip,
-      visitorKey: visitorKey.visitorKey,
+      visitorKey: identity.status === 'authenticated'
+        ? `authenticated:${identity.actor.issuer}:${identity.actor.subject}`
+        : visitorKey!.visitorKey,
     });
 
     if (!rateLimit.allowed) {
       return reply.header('retry-after', String(rateLimit.retryAfterSeconds)).status(429).send(toRateLimitErrorResponse(rateLimit));
     }
 
-    const visitorSession = await getOrCreateVisitorSession(options.database, {
-      widgetId: widgetLookup.widget.id,
-      visitorKey: visitorKey.visitorKey,
-    });
+    const visitorSession = identity.status === 'authenticated'
+      ? await getOrCreateAuthenticatedVisitorSession(options.database, {
+          widgetId: widgetLookup.widget.id,
+          actor: identity.actor,
+        })
+      : await getOrCreateVisitorSession(options.database, {
+          widgetId: widgetLookup.widget.id,
+          visitorKey: visitorKey!.visitorKey,
+        });
 
     return reply.send({ visitorSession });
   });

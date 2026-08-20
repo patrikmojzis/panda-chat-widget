@@ -1,6 +1,6 @@
 import type { WidgetDriver, WidgetDriverCallbacks, WidgetDriverFactory } from './driver.js';
 import type { NormalizedOptions } from './normalize.js';
-import type { PandaChatWidget, PandaChatWidgetOptions, PandaChatWidgetSafeError, PandaChatWidgetState } from './types.js';
+import type { PandaChatWidget, PandaChatWidgetOptions, PandaChatWidgetSafeError, PandaChatWidgetSignInOptions, PandaChatWidgetState } from './types.js';
 import { createSafeError, PandaChatWidgetError } from './errors.js';
 import { acquireLease, releaseLease } from './lease.js';
 import { normalizeOptions, optionsEqual } from './normalize.js';
@@ -26,6 +26,11 @@ type Generation = {
   classicDiagnostic?: PandaChatWidgetSafeError;
 };
 
+type PendingAuth = {
+  readonly resolve: (state: PandaChatWidgetState) => void;
+  readonly reject: (error: PandaChatWidgetError) => void;
+};
+
 export interface WidgetController {
   readonly widget: PandaChatWidget;
   recordClassicDuplicate(options: unknown): void;
@@ -35,8 +40,9 @@ function createState(
   lifecycle: PandaChatWidgetState['lifecycle'],
   visibility: PandaChatWidgetState['visibility'],
   error?: PandaChatWidgetSafeError,
+  auth: PandaChatWidgetState['auth'] = 'anonymous',
 ): PandaChatWidgetState {
-  const snapshot = { lifecycle, visibility, auth: 'anonymous' as const };
+  const snapshot = { lifecycle, visibility, auth };
   return Object.freeze(error ? { ...snapshot, error } : snapshot);
 }
 
@@ -48,6 +54,7 @@ export function createWidgetController(driverFactory: WidgetDriverFactory, getDo
   let state: PandaChatWidgetState = createState('idle', 'closed');
   let nextGeneration = 0;
   let current: Generation | null = null;
+  let pendingAuth: PendingAuth | null = null;
   const subscriptions = new Set<Subscription>();
   const publicationQueue: Array<{
     readonly snapshot: PandaChatWidgetState;
@@ -91,6 +98,25 @@ export function createWidgetController(driverFactory: WidgetDriverFactory, getDo
     record.driver = null;
     ownedDriver?.destroy();
     releaseLease(record.doc, widget, record.id);
+  }
+
+  function rejectPendingAuth(code: 'AUTH_BUSY' | 'AUTH_REJECTED' | 'AUTH_EXPIRED' | 'DESTROYED'): void {
+    const pending = pendingAuth;
+    if (!pending) return;
+    pendingAuth = null;
+    const safeError = createSafeError('auth', code, code !== 'DESTROYED');
+    pending.reject(new PandaChatWidgetError(safeError));
+  }
+
+  function settleAuth(auth: Exclude<PandaChatWidgetState['auth'], 'signing-in'>, errorCode?: 'AUTH_REJECTED' | 'AUTH_EXPIRED'): void {
+    const pending = pendingAuth;
+    if (!pending || state.lifecycle !== 'ready') return;
+    pendingAuth = null;
+    const safeError = errorCode ? createSafeError('auth', errorCode, true) : undefined;
+    const snapshot = createState('ready', state.visibility, safeError, auth);
+    publish(snapshot);
+    if (safeError) pending.reject(new PandaChatWidgetError(safeError));
+    else pending.resolve(snapshot);
   }
 
   function terminalError(record: Generation, code: DriverErrorCode = 'IFRAME_LOAD_FAILED'): void {
@@ -147,7 +173,7 @@ export function createWidgetController(driverFactory: WidgetDriverFactory, getDo
 
     record.desiredOpen = open;
     if (record.outcome === 'ready') record.driver?.setVisibility(open);
-    publish(createState(state.lifecycle, open ? 'open' : 'closed', record.classicDiagnostic));
+    publish(createState(state.lifecycle, open ? 'open' : 'closed', record.classicDiagnostic, state.auth));
   }
 
   const widget: PandaChatWidget = {
@@ -196,26 +222,78 @@ export function createWidgetController(driverFactory: WidgetDriverFactory, getDo
 
       try {
         record.driver = driverFactory();
-        record.driver.mount(doc, record.normalized.publicKey, record.normalized.baseUrl, record.normalized.launcher, {
-          onReady(): void {
-            terminalReady(record);
+        record.driver.mount(
+          doc,
+          record.normalized.publicKey,
+          record.normalized.baseUrl,
+          record.normalized.launcher,
+          record.normalized.styleNonce,
+          {
+            onReady(): void {
+              terminalReady(record);
+            },
+            onError(code): void {
+              terminalError(record, code);
+            },
+            onVisibilityIntent(open: boolean): void {
+              if (current !== record || record.outcome === 'ended') return;
+              try {
+                setDesiredVisibility(open);
+              } catch {
+                // Ignore intents from an inactive generation.
+              }
+            },
+            onAuthState(auth, errorCode): void {
+              if (current !== record || record.outcome === 'ended') return;
+              settleAuth(auth, errorCode);
+            },
           },
-          onError(code): void {
-            terminalError(record, code);
-          },
-          onVisibilityIntent(open: boolean): void {
-            if (current !== record || record.outcome === 'ended') return;
-            try {
-              setDesiredVisibility(open);
-            } catch {
-              // Ignore intents from an inactive generation.
-            }
-          },
-        });
+        );
       } catch {
         terminalError(record);
       }
 
+      return promise;
+    },
+
+    signIn(options: PandaChatWidgetSignInOptions): Promise<PandaChatWidgetState> {
+      if (!current || state.lifecycle !== 'ready' || !current.driver) {
+        return Promise.reject(new PandaChatWidgetError(createSafeError('auth', 'NOT_INITIALIZED', false)));
+      }
+      if (pendingAuth) {
+        return Promise.reject(new PandaChatWidgetError(createSafeError('auth', 'AUTH_BUSY', true)));
+      }
+      const token = typeof options?.token === 'string' ? options.token.trim() : '';
+      if (!token || /\s/.test(token)) {
+        return Promise.reject(new PandaChatWidgetError(createSafeError('auth', 'AUTH_REJECTED', true)));
+      }
+      let resolve!: PendingAuth['resolve'];
+      let reject!: PendingAuth['reject'];
+      const promise = new Promise<PandaChatWidgetState>((resolvePromise, rejectPromise) => {
+        resolve = resolvePromise;
+        reject = rejectPromise;
+      });
+      pendingAuth = { resolve, reject };
+      publish(createState('ready', state.visibility, undefined, 'signing-in'));
+      current.driver.signIn(token);
+      return promise;
+    },
+
+    signOut(): Promise<PandaChatWidgetState> {
+      if (!current || state.lifecycle !== 'ready' || !current.driver) {
+        return Promise.reject(new PandaChatWidgetError(createSafeError('auth', 'NOT_INITIALIZED', false)));
+      }
+      if (pendingAuth) {
+        return Promise.reject(new PandaChatWidgetError(createSafeError('auth', 'AUTH_BUSY', true)));
+      }
+      let resolve!: PendingAuth['resolve'];
+      let reject!: PendingAuth['reject'];
+      const promise = new Promise<PandaChatWidgetState>((resolvePromise, rejectPromise) => {
+        resolve = resolvePromise;
+        reject = rejectPromise;
+      });
+      pendingAuth = { resolve, reject };
+      current.driver.signOut();
       return promise;
     },
 
@@ -235,6 +313,7 @@ export function createWidgetController(driverFactory: WidgetDriverFactory, getDo
       if (state.lifecycle === 'destroyed') return;
 
       const record = current;
+      rejectPendingAuth('DESTROYED');
       const wasPending = record?.outcome === 'pending';
       if (record) {
         current = null;
@@ -282,7 +361,7 @@ export function createWidgetController(driverFactory: WidgetDriverFactory, getDo
       if (record.classicDiagnostic?.code === 'INIT_OPTIONS_CONFLICT') return;
 
       record.classicDiagnostic = createSafeError('init', 'INIT_OPTIONS_CONFLICT', false);
-      publish(createState(state.lifecycle, state.visibility, record.classicDiagnostic));
+      publish(createState(state.lifecycle, state.visibility, record.classicDiagnostic, state.auth));
     },
   };
 }

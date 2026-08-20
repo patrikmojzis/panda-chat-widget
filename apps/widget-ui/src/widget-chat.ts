@@ -1,10 +1,12 @@
 export type WidgetChatFetch = (
   input: RequestInfo | URL,
   init?: RequestInit,
-) => Promise<Pick<Response, 'json' | 'ok' | 'status'>>;
+) => Promise<Pick<Response, 'json' | 'ok' | 'status'> & { body?: ReadableStream<Uint8Array> | null }>;
 
 export type WidgetChatOptions = {
   baseHref?: string;
+  identityToken?: string | null;
+  embedOrigin?: string | null;
   fetchImpl?: WidgetChatFetch;
 };
 
@@ -36,13 +38,6 @@ export type WidgetChatMessagesState = {
   messages: WidgetConversationMessage[];
   latestSeq: number;
 };
-
-export type WidgetChatEventSource = {
-  addEventListener: (event: 'message' | 'ready' | 'error', listener: (event: MessageEvent<string> | Event) => void) => void;
-  close: () => void;
-};
-
-export type WidgetChatEventSourceConstructor = new (url: string) => WidgetChatEventSource;
 
 export type WidgetMessageSubscription = {
   close: () => void;
@@ -84,7 +79,8 @@ export type SendWidgetMessageInput = {
 export type SubscribeWidgetMessagesOptions = {
   baseHref?: string;
   fetchImpl?: WidgetChatFetch;
-  EventSourceImpl?: WidgetChatEventSourceConstructor;
+  identityToken?: string | null;
+  embedOrigin?: string | null;
   pollIntervalMs?: number;
   setIntervalImpl?: WidgetChatSetInterval;
   clearIntervalImpl?: WidgetChatClearInterval;
@@ -99,10 +95,6 @@ function defaultBaseHref(): string {
 
 function defaultFetch(): WidgetChatFetch {
   return fetch;
-}
-
-function defaultEventSource(): WidgetChatEventSourceConstructor | null {
-  return typeof EventSource === 'undefined' ? null : EventSource;
 }
 
 function defaultSetInterval(): WidgetChatSetInterval {
@@ -135,10 +127,14 @@ export function buildWidgetMessageEventsUrl(publicKey: string, input: MessageRef
 
 export async function createWidgetVisitorSession(
   publicKey: string,
-  visitorKey: string,
+  visitorKey: string | null,
   options: WidgetChatOptions = {},
 ): Promise<VisitorSessionResponse> {
-  return postWidgetJson(buildWidgetVisitorSessionUrl(publicKey, options.baseHref), { visitorKey }, options);
+  return postWidgetJson(
+    buildWidgetVisitorSessionUrl(publicKey, options.baseHref),
+    visitorKey ? { visitorKey } : {},
+    options,
+  );
 }
 
 export async function createWidgetConversation(
@@ -174,7 +170,7 @@ export function subscribeToWidgetMessages(
   const pollIntervalMs = options.pollIntervalMs ?? 3_000;
   let latestSeq = input.afterSeq ?? 0;
   let closed = false;
-  let eventSource: WidgetChatEventSource | null = null;
+  let streamAbortController: AbortController | null = null;
   let pollingIntervalId: number | null = null;
   let clearPollingInterval: WidgetChatClearInterval | null = null;
   let pollingInFlight = false;
@@ -226,45 +222,20 @@ export function subscribeToWidgetMessages(
     pollingIntervalId = setIntervalImpl(pollMessages, pollIntervalMs);
   };
 
-  const EventSourceImpl = options.EventSourceImpl ?? defaultEventSource();
-
-  if (!EventSourceImpl) {
-    startPolling();
-  } else {
-    try {
-      const source = new EventSourceImpl(buildWidgetMessageEventsUrl(publicKey, input, options.baseHref));
-      eventSource = source;
-      source.addEventListener('message', (event) => {
-        if (!('data' in event) || typeof event.data !== 'string') {
-          return;
-        }
-
-        const data = JSON.parse(event.data) as { message?: WidgetConversationMessage };
-
-        if (data.message) {
-          emitMessage(data.message);
-        }
-      });
-      source.addEventListener('ready', () => options.onReady?.());
-      source.addEventListener('error', () => {
-        if (closed) {
-          return;
-        }
-
-        options.onError?.();
-        source.close();
-
-        if (eventSource === source) {
-          eventSource = null;
-        }
-
-        startPolling();
-      });
-      startPolling();
-    } catch {
+  streamAbortController = new AbortController();
+  void consumeWidgetMessageStream(
+    buildWidgetMessageEventsUrl(publicKey, input, options.baseHref),
+    options,
+    streamAbortController.signal,
+    emitMessage,
+  ).then(() => {
+    if (!closed) startPolling();
+  }).catch(() => {
+    if (!closed) {
+      options.onError?.();
       startPolling();
     }
-  }
+  });
 
   return {
     close: () => {
@@ -273,8 +244,8 @@ export function subscribeToWidgetMessages(
       }
 
       closed = true;
-      eventSource?.close();
-      eventSource = null;
+      streamAbortController?.abort();
+      streamAbortController = null;
 
       if (pollingIntervalId !== null) {
         clearPollingInterval?.(pollingIntervalId);
@@ -334,6 +305,9 @@ function buildPollingOptions(options: SubscribeWidgetMessagesOptions): WidgetCha
     pollingOptions.fetchImpl = options.fetchImpl;
   }
 
+  if (options.identityToken !== undefined) pollingOptions.identityToken = options.identityToken;
+  if (options.embedOrigin !== undefined) pollingOptions.embedOrigin = options.embedOrigin;
+
   return pollingOptions;
 }
 
@@ -360,6 +334,7 @@ async function getWidgetJson<T>(url: string, options: WidgetChatOptions): Promis
     method: 'GET',
     headers: {
       Accept: 'application/json',
+      ...widgetRequestHeaders(options),
     },
     credentials: 'same-origin',
   });
@@ -378,6 +353,7 @@ async function postWidgetJson<T>(url: string, payload: unknown, options: WidgetC
     headers: {
       Accept: 'application/json',
       'Content-Type': 'application/json',
+      ...widgetRequestHeaders(options),
     },
     credentials: 'same-origin',
     body: JSON.stringify(payload),
@@ -388,6 +364,60 @@ async function postWidgetJson<T>(url: string, payload: unknown, options: WidgetC
   }
 
   return (await response.json()) as T;
+}
+
+async function consumeWidgetMessageStream(
+  url: string,
+  options: SubscribeWidgetMessagesOptions,
+  signal: AbortSignal,
+  onMessage: (message: WidgetConversationMessage) => void,
+): Promise<void> {
+  const fetchImpl = options.fetchImpl ?? defaultFetch();
+  const response = await fetchImpl(url, {
+    method: 'GET',
+    headers: { Accept: 'text/event-stream', ...widgetRequestHeaders(options) },
+    credentials: 'same-origin',
+    signal,
+  });
+  if (!response.ok || !response.body) throw new Error(`Widget stream failed with status ${response.status}`);
+  options.onReady?.();
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  while (!signal.aborted) {
+    const { done, value } = await reader.read();
+    buffer += decoder.decode(value, { stream: !done });
+    let boundary = buffer.indexOf('\n\n');
+    while (boundary >= 0) {
+      const frame = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary + 2);
+      const event = parseServerSentEvent(frame);
+      if (event?.event === 'message') {
+        const data = JSON.parse(event.data) as { message?: WidgetConversationMessage };
+        if (data.message) onMessage(data.message);
+      }
+      boundary = buffer.indexOf('\n\n');
+    }
+    if (done) return;
+  }
+}
+
+function parseServerSentEvent(frame: string): { event: string; data: string } | null {
+  let event = 'message';
+  const data: string[] = [];
+  for (const line of frame.split('\n')) {
+    if (line.startsWith('event:')) event = line.slice(6).trim();
+    if (line.startsWith('data:')) data.push(line.slice(5).trimStart());
+  }
+  return data.length > 0 ? { event, data: data.join('\n') } : null;
+}
+
+function widgetRequestHeaders(options: { identityToken?: string | null; embedOrigin?: string | null }): Record<string, string> {
+  return {
+    ...(options.identityToken ? { Authorization: `Bearer ${options.identityToken}` } : {}),
+    ...(options.embedOrigin ? { 'X-Panda-Embed-Origin': options.embedOrigin } : {}),
+  };
 }
 
 function defaultRandomBytes(): Uint8Array {

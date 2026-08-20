@@ -5,18 +5,26 @@ import { createFakeDocument, findIframe } from './helpers/fake-dom.mjs';
 
 const { createIframeDriver } = await import('../../../.cache/loader-test-core/core-harness.js');
 
-function mountDriver() {
+function mountDriver(styleNonce) {
   const clock = createFakeClock();
   const document = createFakeDocument();
   const events = [];
   const driver = createIframeDriver(clock);
-  driver.mount(document, 'public-key', 'https://widget.example', true, {
+  driver.mount(document, 'public-key', 'https://widget.example', true, styleNonce, {
     onReady() { events.push('ready'); },
     onError() { events.push('error'); },
     onVisibilityIntent(open) { events.push(`visibility:${open}`); },
+    onAuthState(auth) { events.push(`auth:${auth}`); },
   });
   return { clock, document, driver, events, iframe: findIframe(document) };
 }
+
+test('host styles receive the configured CSP nonce', () => {
+  const { document, driver } = mountDriver('test-csp-nonce');
+  const style = document.getElementById('panda-chat-widget-loader-styles');
+  assert.equal(style.getAttribute('nonce'), 'test-csp-nonce');
+  driver.destroy();
+});
 
 function pointerEvent(overrides) {
   return {
@@ -51,23 +59,52 @@ test('iframe load starts an exact-origin handshake and shell-ready settles initi
   iframe.fireLoad();
   assert.deepEqual(events, []);
   assert.deepEqual(iframe.contentWindow.messages, [{
-    message: { type: 'panda-chat-widget:handshake', protocolVersion: 1 },
+    message: { type: 'panda-chat-widget:handshake', protocolVersion: 2 },
     targetOrigin: 'https://widget.example',
   }]);
 
   document.defaultView.fireMessage({
     source: iframe.contentWindow,
     origin: 'https://widget.example',
-    data: { type: 'panda-chat-widget:shell-ready', protocolVersion: 1 },
+    data: { type: 'panda-chat-widget:shell-ready', protocolVersion: 2 },
   });
   assert.deepEqual(events, ['ready']);
   assert.equal(clock.pendingCount, 0);
-  assert.equal(document.defaultView.countListeners(), 0);
+  assert.equal(document.defaultView.countListeners(), 1);
   iframe.fireError();
   clock.advance(10_000);
   assert.deepEqual(events, ['ready']);
   driver.destroy();
   assert.equal(clock.pendingCount, 0);
+});
+
+test('authenticated protocol messages remain exact-origin after readiness', () => {
+  const { document, driver, events, iframe } = mountDriver();
+  iframe.fireLoad();
+  document.defaultView.fireMessage({
+    source: iframe.contentWindow,
+    origin: 'https://widget.example',
+    data: { type: 'panda-chat-widget:shell-ready', protocolVersion: 2 },
+  });
+
+  driver.signIn('header.payload.signature');
+  assert.deepEqual(iframe.contentWindow.messages.at(-1), {
+    message: { type: 'panda-chat-widget:sign-in', protocolVersion: 2, token: 'header.payload.signature' },
+    targetOrigin: 'https://widget.example',
+  });
+  document.defaultView.fireMessage({
+    source: iframe.contentWindow,
+    origin: 'https://widget.example',
+    data: { type: 'panda-chat-widget:auth-result', protocolVersion: 2, auth: 'authenticated' },
+  });
+  assert.deepEqual(events, ['ready', 'auth:authenticated']);
+
+  driver.signOut();
+  assert.deepEqual(iframe.contentWindow.messages.at(-1), {
+    message: { type: 'panda-chat-widget:sign-out', protocolVersion: 2 },
+    targetOrigin: 'https://widget.example',
+  });
+  driver.destroy();
 });
 
 test('iframe error and destroy cancel timeout without residual listeners', () => {
@@ -92,7 +129,7 @@ test('handshake ignores unrelated windows and fails closed for iframe origin or 
   unrelated.document.defaultView.fireMessage({
     source: {},
     origin: 'https://widget.example',
-    data: { type: 'panda-chat-widget:shell-ready', protocolVersion: 1 },
+    data: { type: 'panda-chat-widget:shell-ready', protocolVersion: 2 },
   });
   assert.deepEqual(unrelated.events, []);
   unrelated.driver.destroy();
@@ -102,7 +139,7 @@ test('handshake ignores unrelated windows and fails closed for iframe origin or 
   wrongOrigin.document.defaultView.fireMessage({
     source: wrongOrigin.iframe.contentWindow,
     origin: 'https://attacker.example',
-    data: { type: 'panda-chat-widget:shell-ready', protocolVersion: 1 },
+    data: { type: 'panda-chat-widget:shell-ready', protocolVersion: 2 },
   });
   assert.deepEqual(wrongOrigin.events, ['error']);
   assert.equal(wrongOrigin.document.getElementById('panda-chat-widget-launcher'), null);
@@ -112,7 +149,7 @@ test('handshake ignores unrelated windows and fails closed for iframe origin or 
   wrongProtocol.document.defaultView.fireMessage({
     source: wrongProtocol.iframe.contentWindow,
     origin: 'https://widget.example',
-    data: { type: 'panda-chat-widget:shell-ready', protocolVersion: 2 },
+    data: { type: 'panda-chat-widget:shell-ready', protocolVersion: 1 },
   });
   assert.deepEqual(wrongProtocol.events, ['error']);
   assert.equal(wrongProtocol.document.getElementById('panda-chat-widget-launcher'), null);

@@ -4,7 +4,7 @@ export type PandaChatWidgetLifecycle = 'idle' | 'initializing' | 'ready' | 'erro
 /** Visibility state of the widget panel. */
 export type PandaChatWidgetVisibility = 'closed' | 'open';
 
-/** Auth state. S1 emits only 'anonymous'; the other members are reserved for S9. */
+/** Authentication state reported by the iframe. */
 export type PandaChatWidgetAuth = 'anonymous' | 'signing-in' | 'authenticated' | 'expired' | 'error';
 
 /** Frozen public error-code inventory. Reserved protocol/auth codes are declaration-only in S1. */
@@ -48,11 +48,19 @@ export interface PandaChatWidgetOptions {
   readonly publicKey: string;
   readonly baseUrl?: string | undefined;
   readonly launcher?: boolean | undefined;
+  /** CSP nonce applied to loader-owned inline styles in the host document. */
+  readonly styleNonce?: string | undefined;
+}
+
+export interface PandaChatWidgetSignInOptions {
+  readonly token: string;
 }
 
 /** Widget control interface. */
 export interface PandaChatWidget {
   init(options: PandaChatWidgetOptions): Promise<PandaChatWidgetState>;
+  signIn(options: PandaChatWidgetSignInOptions): Promise<PandaChatWidgetState>;
+  signOut(): Promise<PandaChatWidgetState>;
   open(): void;
   close(): void;
   toggle(): void;

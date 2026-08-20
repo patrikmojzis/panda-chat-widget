@@ -46,7 +46,7 @@ function completeShellHandshake(document) {
   document.defaultView.fireMessage({
     source: iframe.contentWindow,
     origin: new URL(iframe.attributes.src).origin,
-    data: { type: 'panda-chat-widget:shell-ready', protocolVersion: 1 },
+    data: { type: 'panda-chat-widget:shell-ready', protocolVersion: 2 },
   });
 }
 
@@ -60,10 +60,10 @@ test('classic loader preserves key aliases, metadata, and public inventory', () 
   assert.ok(Object.isFrozen(realm.window.PandaChatWidgetLoader));
   assert.ok(Object.isFrozen(realm.window.PandaChatWidgetLoader.config));
   assert.deepEqual(Object.keys(widget).sort(), [
-    'close', 'create', 'destroy', 'getState', 'init', 'open', 'subscribe', 'toggle',
+    'close', 'create', 'destroy', 'getState', 'init', 'open', 'signIn', 'signOut', 'subscribe', 'toggle',
   ]);
-  assert.equal(widget.signIn, undefined);
-  assert.equal(widget.signOut, undefined);
+  assert.equal(typeof widget.signIn, 'function');
+  assert.equal(typeof widget.signOut, 'function');
 });
 
 test('built classic resolves every script and global key alias', () => {
@@ -94,6 +94,17 @@ test('built classic honors launcher true and false', () => {
     assert.equal(buttons.length, expectedButtons, `launcher=${value}`);
     widget.destroy();
   }
+});
+
+test('built classic forwards its script nonce to loader-owned styles', () => {
+  const realm = createClassicRealm();
+  const widget = realm.execute({
+    'data-public-key': 'nonced-widget',
+    nonce: 'test-csp-nonce',
+  });
+  const style = realm.document.getElementById('panda-chat-widget-loader-styles');
+  assert.equal(style.getAttribute('nonce'), 'test-csp-nonce');
+  widget.destroy();
 });
 
 test('built classic resolves default and explicit base URLs', () => {
@@ -228,9 +239,10 @@ test('same-realm conflicting duplicate after load stays ready and keeps first re
   widget.destroy();
 });
 
-test('classic built artifact remains a standalone IIFE with internal handshake and no auth API', () => {
+test('classic built artifact remains a standalone IIFE with internal authenticated handshake', () => {
   assert.doesNotMatch(classicSource, /^import\s/m);
   assert.doesNotMatch(classicSource, /^export\s/m);
   assert.match(classicSource, /postMessage/);
-  assert.doesNotMatch(classicSource, /signIn|signOut/);
+  assert.match(classicSource, /signIn/);
+  assert.match(classicSource, /signOut/);
 });

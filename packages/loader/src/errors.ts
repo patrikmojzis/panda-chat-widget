@@ -14,6 +14,9 @@ type ActiveErrorCode = Extract<
   | 'HANDSHAKE_TIMEOUT'
   | 'ORIGIN_MISMATCH'
   | 'PROTOCOL_MISMATCH'
+  | 'AUTH_BUSY'
+  | 'AUTH_REJECTED'
+  | 'AUTH_EXPIRED'
 >;
 
 const ERROR_MESSAGES: Record<ActiveErrorCode, string> = {
@@ -29,9 +32,12 @@ const ERROR_MESSAGES: Record<ActiveErrorCode, string> = {
   HANDSHAKE_TIMEOUT: 'Widget iframe did not become ready in time.',
   ORIGIN_MISMATCH: 'Widget iframe responded from an unexpected origin.',
   PROTOCOL_MISMATCH: 'Widget iframe uses an incompatible protocol.',
+  AUTH_BUSY: 'Another widget authentication operation is in progress.',
+  AUTH_REJECTED: 'Widget authentication was rejected.',
+  AUTH_EXPIRED: 'Widget authentication has expired.',
 };
 
-export function createSafeError(scope: 'init' | 'protocol', code: ActiveErrorCode, recoverable: boolean): PandaChatWidgetSafeError {
+export function createSafeError(scope: 'init' | 'protocol' | 'auth', code: ActiveErrorCode, recoverable: boolean): PandaChatWidgetSafeError {
   return Object.freeze({ scope, code, recoverable, message: ERROR_MESSAGES[code] });
 }
 

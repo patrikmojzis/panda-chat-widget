@@ -12,12 +12,16 @@ const ENVELOPE_VERSION = 'v1';
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
 const REPLY_TOKEN_BYTES = 32;
+const IDENTITY_SECRET_BYTES = 32;
 
 export type PandaConnectionCrypto = {
   decryptClientSecret(envelope: string, widgetId: string, clientId: string): string;
   decryptMtlsCredential(envelope: string, widgetId: string, credentialId: string): PandaMtlsCredentialBundle;
   encryptClientSecret(secret: string, widgetId: string, clientId: string): string;
   encryptMtlsCredential(bundle: PandaMtlsCredentialBundle, widgetId: string, credentialId: string): string;
+  decryptIdentitySecret(envelope: string, widgetId: string, issuer: string): string;
+  encryptIdentitySecret(secret: string, widgetId: string, issuer: string): string;
+  generateIdentitySecret(): string;
   generateReplyToken(): { token: string; hash: string };
   hashReplyToken(token: string): string;
 };
@@ -70,6 +74,22 @@ export function createPandaConnectionCrypto(masterKey: Uint8Array): PandaConnect
       }
     },
 
+    encryptIdentitySecret(secret, widgetId, issuer) {
+      return encryptEnvelope(key, secret, identitySecretAad(widgetId, issuer));
+    },
+
+    decryptIdentitySecret(envelope, widgetId, issuer) {
+      try {
+        return decryptEnvelope(key, envelope, identitySecretAad(widgetId, issuer));
+      } catch {
+        throw new Error('Unable to decrypt widget identity secret');
+      }
+    },
+
+    generateIdentitySecret() {
+      return `pcwi_${randomBytes(IDENTITY_SECRET_BYTES).toString('base64url')}`;
+    },
+
     generateReplyToken() {
       const token = `pcwr_${randomBytes(REPLY_TOKEN_BYTES).toString('base64url')}`;
       return { token, hash: hashPandaReplyToken(token) };
@@ -115,6 +135,10 @@ function clientSecretAad(widgetId: string, clientId: string): Buffer {
 
 function mtlsCredentialAad(widgetId: string, credentialId: string): Buffer {
   return Buffer.from(`panda-chat-widget:gateway-mtls:v1:${widgetId}:${credentialId}`, 'utf8');
+}
+
+function identitySecretAad(widgetId: string, issuer: string): Buffer {
+  return Buffer.from(`panda-chat-widget:identity-secret:v1:${widgetId}:${issuer}`, 'utf8');
 }
 
 function isPandaMtlsCredentialBundle(value: unknown): value is PandaMtlsCredentialBundle {

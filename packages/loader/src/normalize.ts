@@ -4,6 +4,7 @@ export interface NormalizedOptions {
   readonly publicKey: string;
   readonly baseUrl: string;
   readonly launcher: boolean;
+  readonly styleNonce: string | undefined;
 }
 
 /**
@@ -29,6 +30,16 @@ export function normalizeOptions(
   }
 
   const launcher = options.launcher !== false;
+  let styleNonce: string | undefined;
+  if (options.styleNonce !== undefined) {
+    if (typeof options.styleNonce !== 'string') {
+      return { normalized: null, error: 'INVALID_OPTIONS' };
+    }
+    styleNonce = options.styleNonce.trim();
+    if (!styleNonce) {
+      return { normalized: null, error: 'INVALID_OPTIONS' };
+    }
+  }
   let baseUrl: string;
 
   if (options.baseUrl !== undefined) {
@@ -52,11 +63,14 @@ export function normalizeOptions(
   }
 
   return {
-    normalized: Object.freeze({ publicKey, baseUrl, launcher }),
+    normalized: Object.freeze({ publicKey, baseUrl, launcher, styleNonce }),
     error: null,
   };
 }
 
 export function optionsEqual(a: NormalizedOptions, b: NormalizedOptions): boolean {
-  return a.publicKey === b.publicKey && a.baseUrl === b.baseUrl && a.launcher === b.launcher;
+  return a.publicKey === b.publicKey
+    && a.baseUrl === b.baseUrl
+    && a.launcher === b.launcher
+    && a.styleNonce === b.styleNonce;
 }

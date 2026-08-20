@@ -26,6 +26,9 @@ export type WidgetBootstrapResponse = {
     domain: string;
   };
   config: WidgetBootstrapConfig;
+  auth: {
+    policy: 'allow-anonymous' | 'require-authenticated';
+  };
 };
 
 export type WidgetBootstrapFetch = (
@@ -35,6 +38,7 @@ export type WidgetBootstrapFetch = (
 
 export type WidgetBootstrapOptions = {
   baseHref?: string;
+  embedOrigin?: string | null;
   fetchImpl?: WidgetBootstrapFetch;
 };
 
@@ -76,6 +80,7 @@ export async function fetchWidgetBootstrap(
     method: 'GET',
     headers: {
       Accept: 'application/json',
+      ...(options.embedOrigin ? { 'X-Panda-Embed-Origin': options.embedOrigin } : {}),
     },
     credentials: 'same-origin',
   });

@@ -2,6 +2,9 @@
 
 import {
   createPandaChatWidgetHandshake,
+  createPandaChatWidgetSignIn,
+  createPandaChatWidgetSignOut,
+  isPandaChatWidgetAuthResult,
   isPandaChatWidgetProtocolMessage,
   isPandaChatWidgetShellReady,
 } from '@panda-chat-widget/shared/widget-protocol';
@@ -263,6 +266,7 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
   let dragEndHandler: ((event: PointerEvent) => void) | null = null;
   let resizeHandler: (() => void) | null = null;
   let hostWindow: Window | null = null;
+  let iframeOrigin: string | null = null;
   let dragState: PanelDragState | null = null;
   let panelPosition: Point | null = null;
 
@@ -345,17 +349,17 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
       iframeElement.removeEventListener('error', iframeErrorHandler);
     }
 
-    if (hostWindow && messageHandler) {
-      hostWindow.removeEventListener('message', messageHandler);
-    }
-
     iframeLoadHandler = null;
     iframeErrorHandler = null;
-    messageHandler = null;
   }
 
   function cleanup(): void {
     cleanupReadiness();
+
+    if (hostWindow && messageHandler) {
+      hostWindow.removeEventListener('message', messageHandler);
+    }
+    messageHandler = null;
 
     if (launcherButton && launcherClickHandler) {
       launcherButton.removeEventListener('click', launcherClickHandler);
@@ -407,7 +411,14 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
   }
 
   return {
-    mount(doc: Document, publicKey: string, baseUrl: string, showLauncher: boolean, callbacks: WidgetDriverCallbacks): void {
+    mount(
+      doc: Document,
+      publicKey: string,
+      baseUrl: string,
+      showLauncher: boolean,
+      styleNonce: string | undefined,
+      callbacks: WidgetDriverCallbacks,
+    ): void {
       hostDoc = doc;
       hostWindow = doc.defaultView;
       settled = false;
@@ -425,6 +436,9 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
       if (!doc.getElementById(STYLE_ELEMENT_ID)) {
         ownedStyleElement = doc.createElement('style');
         ownedStyleElement.id = STYLE_ELEMENT_ID;
+        if (styleNonce) {
+          ownedStyleElement.setAttribute('nonce', styleNonce);
+        }
         ownedStyleElement.textContent = STYLE_CSS;
         doc.head.appendChild(ownedStyleElement);
       }
@@ -448,6 +462,7 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
       iframeElement.className = IFRAME_CLASS;
       const iframeUrl = buildWidgetIframeUrl(publicKey, baseUrl);
       const expectedOrigin = new URL(iframeUrl).origin;
+      iframeOrigin = expectedOrigin;
       iframeElement.setAttribute('src', iframeUrl);
       iframeElement.setAttribute('title', IFRAME_TITLE);
 
@@ -548,10 +563,17 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
       applyVisibility(false);
 
       messageHandler = (event) => {
-        if (settled || event.source !== iframeElement?.contentWindow) return;
+        if (event.source !== iframeElement?.contentWindow) return;
 
         if (event.origin !== expectedOrigin) {
-          settleWithError('ORIGIN_MISMATCH');
+          if (!settled) settleWithError('ORIGIN_MISMATCH');
+          return;
+        }
+
+        if (settled) {
+          if (isPandaChatWidgetAuthResult(event.data)) {
+            callbacks.onAuthState(event.data.auth, event.data.errorCode);
+          }
           return;
         }
 
@@ -606,11 +628,22 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
       applyVisibility(open);
     },
 
+    signIn(token: string): void {
+      if (!iframeElement?.contentWindow || !iframeOrigin) throw new Error('Widget iframe is not ready');
+      iframeElement.contentWindow.postMessage(createPandaChatWidgetSignIn(token), iframeOrigin);
+    },
+
+    signOut(): void {
+      if (!iframeElement?.contentWindow || !iframeOrigin) throw new Error('Widget iframe is not ready');
+      iframeElement.contentWindow.postMessage(createPandaChatWidgetSignOut(), iframeOrigin);
+    },
+
     destroy(): void {
       cleanup();
       removeOwnedDOM();
       hostDoc = null;
       hostWindow = null;
+      iframeOrigin = null;
     },
   };
 }

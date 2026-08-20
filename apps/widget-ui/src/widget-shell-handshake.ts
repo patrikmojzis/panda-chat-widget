@@ -1,40 +1,94 @@
 import {
+  createPandaChatWidgetAuthResult,
   createPandaChatWidgetShellReady,
   isPandaChatWidgetHandshake,
   isPandaChatWidgetProtocolMessage,
+  isPandaChatWidgetSignIn,
+  isPandaChatWidgetSignOut,
 } from '@panda-chat-widget/shared/widget-protocol';
+
+export type WidgetShellAuthSnapshot = {
+  auth: 'anonymous' | 'signing-in' | 'authenticated' | 'expired' | 'error';
+  identityToken: string | null;
+  embedOrigin: string | null;
+};
 
 export type WidgetShellHandshake = {
   markShellReady(): void;
+  getSnapshot(): WidgetShellAuthSnapshot;
+  subscribe(listener: () => void): () => void;
   close(): void;
 };
 
-export function installWidgetShellHandshake(targetWindow: Window): WidgetShellHandshake {
+export function installWidgetShellHandshake(
+  targetWindow: Window,
+  publicKey: string | null,
+  baseHref: string,
+): WidgetShellHandshake {
   let shellReady = false;
   let closed = false;
   let pendingProtocolEvent: MessageEvent<unknown> | null = null;
+  let authGeneration = 0;
+  let snapshot: WidgetShellAuthSnapshot = Object.freeze({
+    auth: 'anonymous',
+    identityToken: null,
+    embedOrigin: null,
+  });
+  const listeners = new Set<() => void>();
+
+  const publish = (next: WidgetShellAuthSnapshot) => {
+    snapshot = Object.freeze(next);
+    for (const listener of listeners) listener();
+  };
+
+  const post = (event: MessageEvent<unknown>, value: unknown) => {
+    event.source?.postMessage(value, { targetOrigin: event.origin });
+  };
 
   const respond = (event: MessageEvent<unknown>) => {
-    if (!isPandaChatWidgetHandshake(event.data)) {
-      if (isPandaChatWidgetProtocolMessage(event.data)) {
-        event.source?.postMessage(event.data, { targetOrigin: event.origin });
-      }
+    if (isPandaChatWidgetHandshake(event.data)) {
+      if (snapshot.embedOrigin !== event.origin) publish({ ...snapshot, embedOrigin: event.origin });
+      post(event, createPandaChatWidgetShellReady());
       return;
     }
 
-    event.source?.postMessage(createPandaChatWidgetShellReady(), { targetOrigin: event.origin });
+    if (isPandaChatWidgetSignOut(event.data)) {
+      authGeneration += 1;
+      publish({ auth: 'anonymous', identityToken: null, embedOrigin: event.origin });
+      post(event, createPandaChatWidgetAuthResult('anonymous'));
+      return;
+    }
+
+    if (isPandaChatWidgetSignIn(event.data)) {
+      const token = event.data.token;
+      const generation = authGeneration + 1;
+      authGeneration = generation;
+      publish({ auth: 'signing-in', identityToken: null, embedOrigin: event.origin });
+      void verifyIdentity(publicKey, token, baseHref, event.origin).then((result) => {
+        if (closed || generation !== authGeneration) return;
+        if (result === 'authenticated') {
+          publish({ auth: 'authenticated', identityToken: token, embedOrigin: event.origin });
+          post(event, createPandaChatWidgetAuthResult('authenticated'));
+        } else if (result === 'expired') {
+          publish({ auth: 'expired', identityToken: null, embedOrigin: event.origin });
+          post(event, createPandaChatWidgetAuthResult('expired', 'AUTH_EXPIRED'));
+        } else {
+          publish({ auth: 'error', identityToken: null, embedOrigin: event.origin });
+          post(event, createPandaChatWidgetAuthResult('error', 'AUTH_REJECTED'));
+        }
+      });
+      return;
+    }
+
+    if (isPandaChatWidgetProtocolMessage(event.data)) post(event, event.data);
   };
 
   const handleMessage = (event: MessageEvent<unknown>) => {
-    if (closed || event.source !== targetWindow.parent) {
-      return;
-    }
-
+    if (closed || event.source !== targetWindow.parent) return;
     if (!shellReady) {
       if (isPandaChatWidgetProtocolMessage(event.data)) pendingProtocolEvent = event;
       return;
     }
-
     respond(event);
   };
 
@@ -48,11 +102,48 @@ export function installWidgetShellHandshake(targetWindow: Window): WidgetShellHa
         pendingProtocolEvent = null;
       }
     },
+    getSnapshot() {
+      return snapshot;
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     close() {
       if (closed) return;
       closed = true;
+      authGeneration += 1;
       pendingProtocolEvent = null;
+      listeners.clear();
       targetWindow.removeEventListener('message', handleMessage);
     },
   };
+}
+
+async function verifyIdentity(
+  publicKey: string | null,
+  token: string,
+  baseHref: string,
+  embedOrigin: string,
+): Promise<'authenticated' | 'expired' | 'rejected'> {
+  if (!publicKey) return 'rejected';
+  try {
+    const response = await fetch(new URL(`/api/widgets/${encodeURIComponent(publicKey)}/auth/verify`, baseHref), {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`,
+        'X-Panda-Embed-Origin': embedOrigin,
+      },
+      credentials: 'same-origin',
+    });
+    if (response.ok) return 'authenticated';
+    if (response.status === 401) {
+      const body = await response.json().catch(() => null) as { error?: unknown } | null;
+      if (body?.error === 'token_expired') return 'expired';
+    }
+    return 'rejected';
+  } catch {
+    return 'rejected';
+  }
 }

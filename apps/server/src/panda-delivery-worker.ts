@@ -16,6 +16,7 @@ import {
 import { readActivePandaGatewayClientTls } from './panda-mtls-runtime.ts';
 import { PANDA_REPLY_INGRESS_PATH } from './panda-reply-routes.ts';
 import { readPandaWidgetConnection, type PandaWidgetConnection } from './panda-widget-connections.ts';
+import { readAuthenticatedActorForVisitorSession, type VerifiedWidgetActor } from './widget-identity.ts';
 
 const MAX_ATTEMPTS = 10;
 const TOKEN_EXPIRY_SKEW_MS = 30_000;
@@ -116,7 +117,7 @@ async function deliverIntent(
   try {
     const connection = await readPandaWidgetConnection(options.database, intent.widgetId);
     if (!connection) throw new DeliveryFailure('connection_missing', true);
-    const [visitorMessage, clientTls] = await Promise.all([
+    const [visitorMessage, clientTls, actor] = await Promise.all([
       options.database
         .selectFrom('messages')
         .select(['id', 'conversation_id', 'sender', 'client_message_id', 'body', 'created_at'])
@@ -127,6 +128,7 @@ async function deliverIntent(
         gatewayBaseUrl: connection.gatewayBaseUrl,
         ...(options.now ? { now: options.now() } : {}),
       }),
+      readAuthenticatedActorForVisitorSession(options.database, intent.visitorSessionId),
     ]);
     if (
       !visitorMessage || visitorMessage.sender !== 'visitor' ||
@@ -144,6 +146,7 @@ async function deliverIntent(
       },
       connection.eventType,
       options.publicAppOrigin,
+      actor,
     );
 
     let accessToken = await tokenCache.get(connection, clientTls);
@@ -181,6 +184,7 @@ export function buildPandaGatewayVisitorEvent(
   visitorMessage: { body: string; createdAt: Date },
   eventType: string,
   publicAppOrigin: string,
+  actor: VerifiedWidgetActor | null = null,
 ) {
   return {
     type: eventType,
@@ -198,6 +202,7 @@ export function buildPandaGatewayVisitorEvent(
         clientMessageId: intent.clientMessageId,
       },
       visitorMessage: { text: visitorMessage.body, createdAt: visitorMessage.createdAt.toISOString() },
+      ...(actor ? { actor } : {}),
       reply: {
         version: 1,
         kind: 'panda-chat-widget.reply',

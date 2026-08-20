@@ -160,6 +160,7 @@ export function createFakeDocument(origin = 'https://host.example', attributes =
 
 export function createScript(attributes = {}) {
   return {
+    nonce: attributes.nonce ?? '',
     getAttribute(name) {
       return Object.hasOwn(attributes, name) ? attributes[name] : null;
     },

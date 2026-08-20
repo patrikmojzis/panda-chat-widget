@@ -23,6 +23,7 @@ import { createSafeLoggerOptions, safeErrorForLog } from './server-logging.ts';
 import { registerVisitorMessageRoutes } from './visitor-message.ts';
 import { registerVisitorSessionRoutes } from './visitor-session.ts';
 import { registerWidgetBootstrapRoutes } from './widget-bootstrap.ts';
+import { registerWidgetIdentityRoutes } from './widget-identity-routes.ts';
 
 export type BuildAppOptions = FastifyServerOptions & {
   assets?: BuiltStaticRouteOptions;
@@ -82,8 +83,9 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
         : { database, distPath: consoleOptions.distPath },
     );
     registerWidgetBootstrapRoutes(app, { database });
-    registerVisitorSessionRoutes(app, { database, publicWriteRateLimit });
-    registerConversationRoutes(app, { database, publicWriteRateLimit });
+    registerWidgetIdentityRoutes(app, { database, crypto: pandaGateway?.crypto ?? null });
+    registerVisitorSessionRoutes(app, { database, publicWriteRateLimit, identityCrypto: pandaGateway?.crypto ?? null });
+    registerConversationRoutes(app, { database, publicWriteRateLimit, identityCrypto: pandaGateway?.crypto ?? null });
     registerPandaReplyRoutes(app, { ...pandaReplyIngress, database, messageEvents: resolvedMessageEvents });
     registerVisitorMessageRoutes(app, {
       database,

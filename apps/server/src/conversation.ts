@@ -12,10 +12,15 @@ import {
 import { readPublicWidgetKey, type InvalidWidgetRequestErrorResponse } from './request-validation.ts';
 import { loadEnabledAllowedDomains } from './widget-bootstrap.ts';
 import { findWidgetByPublicKey } from './widget-lookup.ts';
+import type { PandaConnectionCrypto } from './panda-connection-crypto.ts';
+import { authenticateWidgetRequest, type WidgetRequestIdentity } from './widget-identity.ts';
+import { sendWidgetIdentityError } from './widget-identity-routes.ts';
+import { readWidgetEmbedOrigin } from './widget-request-origin.ts';
 
 export type ConversationRouteOptions = {
   database: DatabaseClient;
   publicWriteRateLimit: PublicWriteRateLimitHook;
+  identityCrypto: PandaConnectionCrypto | null;
 };
 
 export type ActiveConversation = {
@@ -95,15 +100,24 @@ export function registerConversationRoutes(app: FastifyInstance, options: Conver
     }
 
     const allowedDomains = await loadEnabledAllowedDomains(options.database, widgetLookup.widget.id);
-    const originMatch = matchOriginToAllowedDomains(request.headers.origin, allowedDomains);
+    const originMatch = matchOriginToAllowedDomains(readWidgetEmbedOrigin(request.headers), allowedDomains);
 
     if (!originMatch.allowed) {
       return reply.status(403).send({ error: 'origin_not_allowed', reason: originMatch.reason });
     }
 
+    const identity = await authenticateWidgetRequest(options.database, options.identityCrypto, {
+      widgetId: widgetLookup.widget.id,
+      publicKey: widgetLookup.widget.publicKey,
+      authPolicy: widgetLookup.widget.authPolicy,
+      authorization: request.headers.authorization,
+    });
+    if (identity.status === 'error') return sendWidgetIdentityError(reply, identity.error);
+
     const visitorSession = await findVisitorSessionForWidget(options.database, {
       widgetId: widgetLookup.widget.id,
       visitorSessionId: visitorSessionId.visitorSessionId,
+      identity,
     });
 
     if (!visitorSession) {
@@ -133,18 +147,35 @@ export function registerConversationRoutes(app: FastifyInstance, options: Conver
 export type FindVisitorSessionForWidgetInput = {
   widgetId: string;
   visitorSessionId: string;
+  identity?: WidgetRequestIdentity;
 };
 
 export async function findVisitorSessionForWidget(
   database: DatabaseClient,
   input: FindVisitorSessionForWidgetInput,
 ): Promise<VisitorSessionReference | null> {
-  const row = (await database
+  if (input.identity?.status === 'authenticated') {
+    const row = await database
+      .selectFrom('visitor_sessions')
+      .innerJoin('authenticated_visitors', 'authenticated_visitors.id', 'visitor_sessions.authenticated_visitor_id')
+      .select('visitor_sessions.id as id')
+      .where('visitor_sessions.id', '=', input.visitorSessionId)
+      .where('visitor_sessions.widget_id', '=', input.widgetId)
+      .where('authenticated_visitors.issuer', '=', input.identity.actor.issuer)
+      .where('authenticated_visitors.subject', '=', input.identity.actor.subject)
+      .executeTakeFirst();
+    return row ? { visitorSessionId: row.id } : null;
+  }
+
+  let query = database
     .selectFrom('visitor_sessions')
     .select('id')
     .where('id', '=', input.visitorSessionId)
-    .where('widget_id', '=', input.widgetId)
-    .executeTakeFirst()) as VisitorSessionRow | undefined;
+    .where('widget_id', '=', input.widgetId);
+  if (input.identity?.status === 'anonymous') {
+    query = query.where('authenticated_visitor_id', 'is', null);
+  }
+  const row = (await query.executeTakeFirst()) as VisitorSessionRow | undefined;
 
   if (!row) {
     return null;

@@ -16,19 +16,25 @@ function createDeferredDrivers() {
       destroyCount: 0,
       mountCount: 0,
       visibility: [],
-      mount(doc, publicKey, baseUrl, launcher, callbacks) {
+      signInTokens: [],
+      signOutCount: 0,
+      mount(doc, publicKey, baseUrl, launcher, styleNonce, callbacks) {
         record.mountCount++;
         record.doc = doc;
         record.publicKey = publicKey;
         record.baseUrl = baseUrl;
         record.launcher = launcher;
+        record.styleNonce = styleNonce;
         record.callbacks = callbacks;
       },
       setVisibility(open) { record.visibility.push(open); },
+      signIn(token) { record.signInTokens.push(token); },
+      signOut() { record.signOutCount++; },
       destroy() { record.destroyCount++; },
       ready() { record.callbacks?.onReady(); },
       error() { record.callbacks?.onError(); },
       intent(open) { record.callbacks?.onVisibilityIntent(open); },
+      auth(auth, errorCode) { record.callbacks?.onAuthState(auth, errorCode); },
     };
     records.push(record);
     return record;
@@ -36,6 +42,39 @@ function createDeferredDrivers() {
 
   return { factory, records };
 }
+
+test('initialization forwards the host CSP nonce to the driver', async () => {
+  const { drivers, widget } = createHarness();
+  const init = widget.init({ publicKey: 'key', styleNonce: 'test-csp-nonce' });
+  assert.equal(drivers[0].styleNonce, 'test-csp-nonce');
+  drivers[0].ready();
+  await init;
+  widget.destroy();
+});
+
+test('sign-in, refresh, and sign-out follow authenticated iframe results', async () => {
+  const { drivers, widget } = createHarness();
+  const init = widget.init({ publicKey: 'key' });
+  drivers[0].ready();
+  await init;
+
+  const firstSignIn = widget.signIn({ token: 'header.payload.signature' });
+  assert.equal(widget.getState().auth, 'signing-in');
+  assert.deepEqual(drivers[0].signInTokens, ['header.payload.signature']);
+  drivers[0].auth('authenticated');
+  assert.equal((await firstSignIn).auth, 'authenticated');
+
+  const refresh = widget.signIn({ token: 'next.payload.signature' });
+  drivers[0].auth('authenticated');
+  assert.equal((await refresh).auth, 'authenticated');
+  assert.deepEqual(drivers[0].signInTokens, ['header.payload.signature', 'next.payload.signature']);
+
+  const signOut = widget.signOut();
+  assert.equal(drivers[0].signOutCount, 1);
+  drivers[0].auth('anonymous');
+  assert.equal((await signOut).auth, 'anonymous');
+  widget.destroy();
+});
 
 function createHarness() {
   const document = createDocument();

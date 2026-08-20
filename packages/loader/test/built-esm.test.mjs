@@ -43,7 +43,7 @@ function completeShellHandshake(document) {
   document.defaultView.fireMessage({
     source: iframe.contentWindow,
     origin: new URL(iframe.attributes.src).origin,
-    data: { type: 'panda-chat-widget:shell-ready', protocolVersion: 1 },
+    data: { type: 'panda-chat-widget:shell-ready', protocolVersion: 2 },
   });
 }
 
@@ -107,7 +107,7 @@ test('built ESM import is side-effect-free with exact exports and methods', () =
   const widget = esm.createPandaChatWidget();
   try {
     assert.deepEqual(Object.keys(widget).sort(), [
-      'close', 'destroy', 'getState', 'init', 'open', 'subscribe', 'toggle',
+      'close', 'destroy', 'getState', 'init', 'open', 'signIn', 'signOut', 'subscribe', 'toggle',
     ]);
     assert.deepEqual(widget.getState(), {
       lifecycle: 'idle',

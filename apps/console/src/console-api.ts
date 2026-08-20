@@ -168,6 +168,17 @@ export type SavePandaWidgetConnectionInput = {
   clientSecret?: string;
 };
 
+export type WidgetIdentityProvider = {
+  authPolicy: 'allow-anonymous' | 'require-authenticated';
+  platformConfigured: boolean;
+  issuer: string | null;
+  secretConfigured: boolean;
+  previousSecretValidUntil: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+  identitySecret?: string | null;
+};
+
 export type CreateDomainInput = {
   domain: string;
 };
@@ -365,6 +376,26 @@ export function disablePandaMtls(siteId: string, widgetId: string): Promise<void
 
 export function rotatePandaWidgetReplyToken(siteId: string, widgetId: string): Promise<{ replyToken: string }> {
   return apiRequest(`${pandaConnectionPath(siteId, widgetId)}/reply-token/rotate`, { method: 'POST' });
+}
+
+function identityProviderPath(siteId: string, widgetId: string): string {
+  return `/api/console/sites/${encodeURIComponent(siteId)}/widgets/${encodeURIComponent(widgetId)}/identity-provider`;
+}
+
+export function getWidgetIdentityProvider(siteId: string, widgetId: string): Promise<WidgetIdentityProvider> {
+  return apiRequest(identityProviderPath(siteId, widgetId));
+}
+
+export function saveWidgetIdentityProvider(
+  siteId: string,
+  widgetId: string,
+  input: { authPolicy: WidgetIdentityProvider['authPolicy']; issuer: string },
+): Promise<WidgetIdentityProvider> {
+  return apiRequest(identityProviderPath(siteId, widgetId), { method: 'PUT', body: input });
+}
+
+export function rotateWidgetIdentitySecret(siteId: string, widgetId: string): Promise<WidgetIdentityProvider> {
+  return apiRequest(`${identityProviderPath(siteId, widgetId)}/rotate`, { method: 'POST' });
 }
 
 export async function listWidgetDomains(siteId: string, widgetId: string): Promise<ConsoleAllowedDomain[]> {

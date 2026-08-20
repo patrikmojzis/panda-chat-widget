@@ -59,6 +59,7 @@ test('server build contains only executable JavaScript and compiled migrations',
     '0009_panda_widget_connections.js',
     '0010_panda_gateway_delivery.js',
     '0011_panda_gateway_mtls_credentials.js',
+    '0012_widget_authenticated_identity.js',
   ]);
 
   for (const migrationFile of migrationFiles) {

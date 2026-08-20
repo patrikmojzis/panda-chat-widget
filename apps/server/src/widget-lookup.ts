@@ -1,9 +1,11 @@
 import type { DatabaseClient } from './db.ts';
+import type { WidgetAuthPolicy } from './db.ts';
 
 export type PublicWidget = {
   id: string;
   siteId: string;
   publicKey: string;
+  authPolicy: WidgetAuthPolicy;
 };
 
 export type PublicWidgetLookupResult =
@@ -25,6 +27,7 @@ type PublicWidgetLookupRow = {
   publicKey: string;
   widgetEnabled: boolean;
   siteEnabled: boolean;
+  authPolicy?: WidgetAuthPolicy;
 };
 
 export async function findWidgetByPublicKey(
@@ -40,6 +43,7 @@ export async function findWidgetByPublicKey(
       'widgets.public_key as publicKey',
       'widgets.enabled as widgetEnabled',
       'sites.enabled as siteEnabled',
+      'widgets.auth_policy as authPolicy',
     ])
     .where('widgets.public_key', '=', publicKey)
     .executeTakeFirst();
@@ -66,6 +70,7 @@ function toPublicWidgetLookupResult(row: PublicWidgetLookupRow | undefined): Pub
       id: row.widgetId,
       siteId: row.siteId,
       publicKey: row.publicKey,
+      authPolicy: row.authPolicy ?? 'allow-anonymous',
     },
   };
 }

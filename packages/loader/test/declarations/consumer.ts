@@ -45,7 +45,10 @@ type StateIsExact = Assert<Equal<PandaChatWidgetState, Readonly<{
 }>>>;
 
 const widget: PandaChatWidget = createPandaChatWidget();
-const initResult: Promise<PandaChatWidgetState> = widget.init({ publicKey: 'public-key' });
+const initResult: Promise<PandaChatWidgetState> = widget.init({
+  publicKey: 'public-key',
+  styleNonce: 'test-csp-nonce',
+});
 const stateWithoutError: PandaChatWidgetState = {
   lifecycle: 'idle',
   visibility: 'closed',
@@ -70,11 +73,11 @@ const nullError: PandaChatWidgetState = { lifecycle: 'idle', visibility: 'closed
 const unauthenticated: PandaChatWidgetAuth = 'unauthenticated';
 // @ts-expect-error old bridge error code is forbidden
 const bridgeError: PandaChatWidgetErrorCode = 'BRIDGE_ERROR';
-// @ts-expect-error auth methods are not present in S1
-widget.signIn();
-// @ts-expect-error auth methods are not present in S1
-widget.signOut();
+const signInResult: Promise<PandaChatWidgetState> = widget.signIn({ token: 'header.payload.signature' });
+const signOutResult: Promise<PandaChatWidgetState> = widget.signOut();
 void runtimeScope;
 void nullError;
 void unauthenticated;
 void bridgeError;
+void signInResult;
+void signOutResult;

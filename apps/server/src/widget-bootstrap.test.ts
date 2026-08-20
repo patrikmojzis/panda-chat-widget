@@ -213,6 +213,7 @@ test('GET /api/widgets/:publicKey/bootstrap returns safe bootstrap JSON for an e
         domain: 'localhost',
       },
       config: DEFAULT_WIDGET_BOOTSTRAP_CONFIG,
+      auth: { policy: 'allow-anonymous' },
     });
     assertNoPandaConnectionFields(response.json());
     assert.deepEqual(fake.publicKeyLookups, [DEMO_SEED_DATA.publicWidgetKey]);

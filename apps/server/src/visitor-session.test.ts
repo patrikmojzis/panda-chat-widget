@@ -348,7 +348,7 @@ test('POST /api/widgets/:publicKey/visitor-session rate-limit hook can reject be
   }
 });
 
-test('POST /api/widgets/:publicKey/visitor-session rejects invalid visitor keys before widget lookup', async () => {
+test('POST /api/widgets/:publicKey/visitor-session rejects invalid anonymous visitor keys before writes', async () => {
   const fake = createEnabledFakeDatabase();
   const app = buildApp({ database: fake.database });
 
@@ -362,7 +362,7 @@ test('POST /api/widgets/:publicKey/visitor-session rejects invalid visitor keys 
 
     assert.equal(response.statusCode, 400);
     assert.deepEqual(response.json(), { error: 'invalid_visitor_key', reason: 'invalid_format' });
-    assert.deepEqual(fake.publicKeyLookups, []);
+    assert.deepEqual(fake.publicKeyLookups, [DEMO_SEED_DATA.publicWidgetKey]);
     assert.deepEqual(fake.allowedDomainWidgetLookups, []);
     assert.deepEqual(fake.visitorSessionUpserts, []);
   } finally {

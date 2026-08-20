@@ -29,6 +29,9 @@ import {
 } from './visitor-message-events.ts';
 import { loadEnabledAllowedDomains } from './widget-bootstrap.ts';
 import { findWidgetByPublicKey } from './widget-lookup.ts';
+import { authenticateWidgetRequest } from './widget-identity.ts';
+import { sendWidgetIdentityError } from './widget-identity-routes.ts';
+import { readWidgetEmbedOrigin } from './widget-request-origin.ts';
 
 export type VisitorMessageRouteOptions = {
   database: DatabaseClient;
@@ -161,15 +164,24 @@ export function registerVisitorMessageRoutes(app: FastifyInstance, options: Visi
     }
 
     const allowedDomains = await loadEnabledAllowedDomains(options.database, widgetLookup.widget.id);
-    const originMatch = matchOriginToAllowedDomains(request.headers.origin, allowedDomains);
+    const originMatch = matchOriginToAllowedDomains(readWidgetEmbedOrigin(request.headers), allowedDomains);
 
     if (!originMatch.allowed) {
       return reply.status(403).send({ error: 'origin_not_allowed', reason: originMatch.reason });
     }
 
+    const identity = await authenticateWidgetRequest(options.database, options.pandaConnectionCrypto ?? null, {
+      widgetId: widgetLookup.widget.id,
+      publicKey: widgetLookup.widget.publicKey,
+      authPolicy: widgetLookup.widget.authPolicy,
+      authorization: request.headers.authorization,
+    });
+    if (identity.status === 'error') return sendWidgetIdentityError(reply, identity.error);
+
     const visitorSession = await findVisitorSessionForWidget(options.database, {
       widgetId: widgetLookup.widget.id,
       visitorSessionId: messageRequest.request.visitorSessionId,
+      identity,
     });
 
     if (!visitorSession) {
@@ -283,15 +295,24 @@ export function registerVisitorMessageRoutes(app: FastifyInstance, options: Visi
     }
 
     const allowedDomains = await loadEnabledAllowedDomains(options.database, widgetLookup.widget.id);
-    const originMatch = matchOriginToAllowedDomains(request.headers.origin, allowedDomains);
+    const originMatch = matchOriginToAllowedDomains(readWidgetEmbedOrigin(request.headers), allowedDomains);
 
     if (!originMatch.allowed) {
       return reply.status(403).send({ error: 'origin_not_allowed', reason: originMatch.reason });
     }
 
+    const identity = await authenticateWidgetRequest(options.database, options.pandaConnectionCrypto ?? null, {
+      widgetId: widgetLookup.widget.id,
+      publicKey: widgetLookup.widget.publicKey,
+      authPolicy: widgetLookup.widget.authPolicy,
+      authorization: request.headers.authorization,
+    });
+    if (identity.status === 'error') return sendWidgetIdentityError(reply, identity.error);
+
     const visitorSession = await findVisitorSessionForWidget(options.database, {
       widgetId: widgetLookup.widget.id,
       visitorSessionId: messageRequest.request.visitorSessionId,
+      identity,
     });
 
     if (!visitorSession) {
@@ -343,15 +364,24 @@ export function registerVisitorMessageRoutes(app: FastifyInstance, options: Visi
     }
 
     const allowedDomains = await loadEnabledAllowedDomains(options.database, widgetLookup.widget.id);
-    const originMatch = matchOriginToAllowedDomains(request.headers.origin, allowedDomains);
+    const originMatch = matchOriginToAllowedDomains(readWidgetEmbedOrigin(request.headers), allowedDomains);
 
     if (!originMatch.allowed) {
       return reply.status(403).send({ error: 'origin_not_allowed', reason: originMatch.reason });
     }
 
+    const identity = await authenticateWidgetRequest(options.database, options.pandaConnectionCrypto ?? null, {
+      widgetId: widgetLookup.widget.id,
+      publicKey: widgetLookup.widget.publicKey,
+      authPolicy: widgetLookup.widget.authPolicy,
+      authorization: request.headers.authorization,
+    });
+    if (identity.status === 'error') return sendWidgetIdentityError(reply, identity.error);
+
     const visitorSession = await findVisitorSessionForWidget(options.database, {
       widgetId: widgetLookup.widget.id,
       visitorSessionId: messageRequest.request.visitorSessionId,
+      identity,
     });
 
     if (!visitorSession) {

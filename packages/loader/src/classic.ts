@@ -18,6 +18,7 @@ type LoaderConfigInput = {
   siteKey?: string | null | undefined;
   baseUrl?: string | null | undefined;
   launcher?: string | boolean | null | undefined;
+  styleNonce?: string | null | undefined;
 };
 
 type LoaderConfigResult =
@@ -49,7 +50,11 @@ function normalizeConfigValue(value: string | null | undefined): string | undefi
   return trimmedValue ? trimmedValue : undefined;
 }
 
-function readScriptConfig(script: Pick<HTMLScriptElement, 'getAttribute'> | null): LoaderConfigInput {
+type ClassicScript = Pick<HTMLScriptElement, 'getAttribute'> & {
+  readonly nonce?: string;
+};
+
+function readScriptConfig(script: ClassicScript | null): LoaderConfigInput {
   if (!script) {
     return {};
   }
@@ -60,6 +65,7 @@ function readScriptConfig(script: Pick<HTMLScriptElement, 'getAttribute'> | null
     siteKey: script.getAttribute('data-site-key'),
     baseUrl: script.getAttribute('data-base-url'),
     launcher: script.getAttribute('data-launcher'),
+    styleNonce: script.nonce || script.getAttribute('nonce'),
   };
 }
 
@@ -89,6 +95,11 @@ function resolveBaseUrl(scriptConfig: LoaderConfigInput, globalConfig: LoaderCon
   return normalizeConfigValue(typeof globalConfig.baseUrl === 'string' ? globalConfig.baseUrl : undefined);
 }
 
+function resolveStyleNonce(scriptConfig: LoaderConfigInput, globalConfig: LoaderConfigInput): string | undefined {
+  return normalizeConfigValue(scriptConfig.styleNonce)
+    ?? normalizeConfigValue(globalConfig.styleNonce);
+}
+
 type LauncherResult = { valid: true; value: boolean | undefined } | { valid: false };
 
 function resolveLauncher(scriptConfig: LoaderConfigInput, globalConfig: LoaderConfigInput): LauncherResult {
@@ -111,7 +122,7 @@ function resolveLauncher(scriptConfig: LoaderConfigInput, globalConfig: LoaderCo
   return { valid: true, value: undefined };
 }
 
-function getCurrentScript(): Pick<HTMLScriptElement, 'getAttribute'> | null {
+function getCurrentScript(): ClassicScript | null {
   if (typeof document === 'undefined') {
     return null;
   }
@@ -164,6 +175,7 @@ function getDefaultInstance(win: ClassicWindow): DefaultInstanceRegistry {
 
   const publicKey = resolveKey(scriptConfig, globalConfig);
   const baseUrl = resolveBaseUrl(scriptConfig, globalConfig);
+  const styleNonce = resolveStyleNonce(scriptConfig, globalConfig);
   const launcherResult = resolveLauncher(scriptConfig, globalConfig);
 
   const loaderConfig: LoaderConfigResult = publicKey
@@ -190,6 +202,7 @@ function getDefaultInstance(win: ClassicWindow): DefaultInstanceRegistry {
         publicKey: publicKey ?? '',
         ...(baseUrl !== undefined ? { baseUrl } : {}),
         ...(launcherResult.value !== undefined ? { launcher: launcherResult.value } : {}),
+        ...(styleNonce !== undefined ? { styleNonce } : {}),
       }
     : { publicKey: publicKey ?? '', launcher: 'invalid' as unknown as boolean };
 
