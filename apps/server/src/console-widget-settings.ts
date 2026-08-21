@@ -1,5 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { Insertable, Updateable } from 'kysely';
+import { createHash } from 'node:crypto';
+import { isWidgetLocale } from '@panda-chat-widget/shared/widget-locale';
 
 import {
   requireAuthenticatedApi,
@@ -135,6 +137,8 @@ type InvalidWidgetSettingsRequestReason =
   | 'invalid_name'
   | 'missing_display_name'
   | 'invalid_display_name'
+  | 'invalid_assistant_avatar'
+  | 'assistant_avatar_too_large'
   | 'missing_launcher_label'
   | 'invalid_launcher_label'
   | 'invalid_launcher_icon'
@@ -144,7 +148,8 @@ type InvalidWidgetSettingsRequestReason =
   | 'invalid_welcome_subtitle'
   | 'invalid_theme_color_mode'
   | 'invalid_theme_accent'
-  | 'invalid_theme_radius';
+  | 'invalid_theme_radius'
+  | 'invalid_locale';
 
 type InvalidDomainRequestReason =
   | 'missing_site_id'
@@ -234,10 +239,12 @@ const DISPLAY_NAME_MAX_LENGTH = 100;
 const LAUNCHER_LABEL_MAX_LENGTH = 100;
 const WELCOME_TITLE_MAX_LENGTH = 120;
 const WELCOME_SUBTITLE_MAX_LENGTH = 240;
+const ASSISTANT_AVATAR_MAX_BYTES = 320 * 1024;
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 const SETTINGS_TOP_LEVEL_KEYS = new Set(['name', 'enabled', 'config']);
-const CONFIG_SECTION_KEYS = new Set(['assistant', 'launcher', 'welcome', 'theme']);
-const ASSISTANT_KEYS = new Set(['displayName']);
+const CONFIG_SECTION_KEYS = new Set(['assistant', 'launcher', 'welcome', 'theme', 'locale']);
+const ASSISTANT_KEYS = new Set(['displayName', 'avatar']);
 const LAUNCHER_KEYS = new Set(['label', 'icon']);
 const WELCOME_KEYS = new Set(['title', 'subtitle']);
 const THEME_KEYS = new Set(['colorMode', 'accent', 'radius']);
@@ -666,7 +673,7 @@ function parseDomainUpdateBody(body: unknown):
   return { status: 'valid', enabled: (body as { enabled: boolean }).enabled };
 }
 
-function parseWidgetSettingsPatch(body: unknown): SettingsPatchParseResult {
+export function parseWidgetSettingsPatch(body: unknown): SettingsPatchParseResult {
   if (!isRecord(body)) {
     return { status: 'invalid', reason: 'invalid_body' };
   }
@@ -754,6 +761,16 @@ function readConfigUpdates(config: Record<string, unknown>):
       }
 
       updates.assistant_display_name = displayName.value;
+      hasUpdate = true;
+    }
+
+    if ('avatar' in config.assistant) {
+      const avatar = readAssistantAvatar(config.assistant.avatar);
+      if (avatar.status === 'invalid') return avatar;
+
+      updates.assistant_avatar_bytes = avatar.bytes;
+      updates.assistant_avatar_sha256 = avatar.sha256;
+      updates.assistant_avatar_updated_at = avatar.bytes ? new Date() : null;
       hasUpdate = true;
     }
   }
@@ -860,7 +877,46 @@ function readConfigUpdates(config: Record<string, unknown>):
     }
   }
 
+  if ('locale' in config) {
+    if (!isWidgetLocale(config.locale)) return { status: 'invalid', reason: 'invalid_locale' };
+    updates.locale = config.locale;
+    hasUpdate = true;
+  }
+
   return { status: 'valid', updates, hasUpdate };
+}
+
+function readAssistantAvatar(value: unknown):
+  | { status: 'valid'; bytes: Buffer | null; sha256: string | null }
+  | { status: 'invalid'; reason: InvalidWidgetSettingsRequestReason } {
+  if (value === null) return { status: 'valid', bytes: null, sha256: null };
+  if (!isRecord(value) || hasUnknownKeys(value, new Set(['pngBase64'])) || typeof value.pngBase64 !== 'string') {
+    return { status: 'invalid', reason: 'invalid_assistant_avatar' };
+  }
+
+  const base64 = value.pngBase64;
+  if (!base64 || base64.length % 4 !== 0 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(base64)) {
+    return { status: 'invalid', reason: 'invalid_assistant_avatar' };
+  }
+
+  const bytes = Buffer.from(base64, 'base64');
+  if (bytes.toString('base64') !== base64) return { status: 'invalid', reason: 'invalid_assistant_avatar' };
+  if (bytes.length > ASSISTANT_AVATAR_MAX_BYTES) return { status: 'invalid', reason: 'assistant_avatar_too_large' };
+  if (!isNormalizedAssistantPng(bytes)) return { status: 'invalid', reason: 'invalid_assistant_avatar' };
+
+  return {
+    status: 'valid',
+    bytes,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+  };
+}
+
+function isNormalizedAssistantPng(bytes: Buffer): boolean {
+  return bytes.length >= 24
+    && bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)
+    && bytes.toString('ascii', 12, 16) === 'IHDR'
+    && bytes.readUInt32BE(16) === 256
+    && bytes.readUInt32BE(20) === 256;
 }
 
 
@@ -912,6 +968,7 @@ async function findOwnedWidgetSettingsRow(
       'widgets.public_key as public_key',
       'widgets.name as name',
       'widgets.assistant_display_name as assistant_display_name',
+      'widgets.assistant_avatar_sha256 as assistant_avatar_sha256',
       'widgets.launcher_label as launcher_label',
       'widgets.launcher_icon as launcher_icon',
       'widgets.welcome_title as welcome_title',
@@ -919,6 +976,7 @@ async function findOwnedWidgetSettingsRow(
       'widgets.theme_color_mode as theme_color_mode',
       'widgets.theme_accent as theme_accent',
       'widgets.theme_radius as theme_radius',
+      'widgets.locale as locale',
       'widgets.enabled as enabled',
       'widgets.created_at as created_at',
       'widgets.updated_at as updated_at',

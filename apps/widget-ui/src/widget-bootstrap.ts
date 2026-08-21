@@ -1,6 +1,9 @@
+import type { WidgetLocale } from '@panda-chat-widget/shared/widget-locale';
+
 export type WidgetBootstrapConfig = {
   assistant: {
     displayName: string;
+    avatarUrl: string | null;
   };
   launcher: {
     label: string;
@@ -15,6 +18,7 @@ export type WidgetBootstrapConfig = {
     accent: 'blue';
     radius: 'md';
   };
+  locale: WidgetLocale;
 };
 
 export type WidgetBootstrapResponse = {

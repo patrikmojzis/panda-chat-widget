@@ -1,5 +1,6 @@
 import { type FormEvent, type KeyboardEvent, StrictMode, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { getWidgetTranslations } from '@panda-chat-widget/shared/widget-locale';
 import type { WidgetConversationMessage } from './widget-chat';
 import {
   WidgetComposer,
@@ -30,6 +31,7 @@ const previewMessages: WidgetConversationMessage[] = [
     createdAt: '2026-07-23T12:00:01.000Z',
   },
 ];
+const previewTranslations = getWidgetTranslations('en');
 
 function WidgetPreview() {
   const previewParams = new URLSearchParams(window.location.search);
@@ -75,7 +77,7 @@ function WidgetPreview() {
         data-accent="blue"
         data-radius="md"
       >
-        <WidgetHeader assistantName="Panda Assistant" />
+        <WidgetHeader assistantName="Panda Assistant" avatarUrl={null} />
         <div className="widget-chat" aria-label="Panda Assistant conversation">
           <div className="widget-chat__message-region">
             <div className="widget-chat__messages" aria-live="polite">
@@ -89,6 +91,7 @@ function WidgetPreview() {
                   assistantName="Panda Assistant"
                   messages={messages}
                   showTyping={showsTyping}
+                  translations={previewTranslations}
                 />
               )}
             </div>
@@ -99,6 +102,7 @@ function WidgetPreview() {
             isSending={false}
             sendStatus="idle"
             textareaRef={textareaRef}
+            translations={previewTranslations}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={handleKeyDown}
             onSubmit={submitPreview}

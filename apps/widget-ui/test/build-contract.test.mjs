@@ -18,6 +18,7 @@ const themeSource = await readFile(new URL('../src/widget-theme.ts', import.meta
 const chatSource = await readFile(new URL('../src/widget-chat.ts', import.meta.url), 'utf8');
 const handshakeSource = await readFile(new URL('../src/widget-shell-handshake.ts', import.meta.url), 'utf8');
 const widgetVisitorIdentitySource = await readFile(new URL('../src/widget-visitor-identity.ts', import.meta.url), 'utf8');
+const designPreviewSource = await readFile(new URL('../src/design-preview.tsx', import.meta.url), 'utf8');
 const sharedVisitorIdentity = await import('@panda-chat-widget/shared');
 const ownerOnlyLocalDeliveryPattern = /localDelivery|nextLocalReplyCandidate|nextLocalReplyTarget|replyTarget|targetIntentId|queuedIntentCount|lastQueuedAt|claimedIntentCount|lastClaimedAt|appliedLocalReplyCount|lastAppliedLocalReplyAt/i;
 
@@ -78,10 +79,11 @@ function sampleBootstrap(publicKey = 'demo-local-widget') {
     widget: { publicKey },
     origin: { hostname: 'localhost', domain: 'localhost' },
     config: {
-      assistant: { displayName: 'Support' },
+      assistant: { displayName: 'Support', avatarUrl: null },
       launcher: { label: 'Chat', icon: 'message' },
       welcome: { title: 'Hi there', subtitle: 'Send us a message and we will reply as soon as we can.' },
       theme: { colorMode: 'system', accent: 'blue', radius: 'md' },
+      locale: 'en',
     },
   };
 }
@@ -141,9 +143,9 @@ test('widget UI has a Vite HTML entry and React render root', () => {
 });
 
 test('widget UI renders bootstrap states through focused chat presentation components', () => {
-  assert.match(appSource, /Loading chat/);
-  assert.match(appSource, /Chat is not ready/);
-  assert.match(appSource, /Chat is unavailable/);
+  assert.match(appSource, /translations\.loadingTitle/);
+  assert.match(appSource, /translations\.missingKeyTitle/);
+  assert.match(appSource, /translations\.unavailableTitle/);
   assert.match(appSource, /data-state=\{bootstrapState\.status\}/);
   assert.match(appSource, /getOrCreateWidgetVisitorKey/);
   assert.match(appSource, /createWidgetVisitorSession/);
@@ -151,8 +153,8 @@ test('widget UI renders bootstrap states through focused chat presentation compo
   assert.match(appSource, /listWidgetMessages/);
   assert.match(appSource, /subscribeToWidgetMessages/);
   assert.match(appSource, /sendWidgetMessage/);
-  assert.match(appSource, /Starting chat/);
-  assert.match(appSource, /<WidgetHeader assistantName=\{assistant\.displayName\} \/>/);
+  assert.match(appSource, /translations\.startingTitle/);
+  assert.match(appSource, /<WidgetHeader assistantName=\{assistant\.displayName\} avatarUrl=\{assistant\.avatarUrl\} \/>/);
   assert.match(appSource, /<WidgetEmptyConversation title=\{welcomeTitle\} subtitle=\{welcomeSubtitle\} \/>/);
   assert.match(appSource, /<WidgetMessageList[\s\S]*assistantName=\{assistantName\}[\s\S]*messages=\{chatState\.messageState\.messages\}[\s\S]*showTyping=\{isAgentReplyPending\}[\s\S]*\/>/);
   assert.match(appSource, /<WidgetComposer/);
@@ -184,6 +186,29 @@ test('widget shell installs the shared exact-origin handshake before render and 
   assert.match(handshakeSource, /isPandaChatWidgetHandshake\(event\.data\)/);
   assert.match(handshakeSource, /targetOrigin: event\.origin/);
   assert.doesNotMatch(handshakeSource, /targetOrigin:\s*['"]\*['"]/);
+});
+
+test('widget branding, locale publication, and Escape behavior use the shared contracts', () => {
+  assert.doesNotMatch(`${appSource}\n${viewSource}`, /Ready to help/);
+  assert.match(viewSource, /avatarUrl \? <img src=\{avatarUrl\} alt="" \/> : <SparklesIcon \/>/);
+  assert.match(viewSource, /PANDA_SPARKLE_PATHS/);
+  assert.match(appSource, /resolveWidgetLocale\(bootstrapState\.bootstrap\.config\.locale, navigator\.languages\)/);
+  assert.match(appSource, /document\.documentElement\.lang = resolvedLocale/);
+  assert.match(appSource, /shellHandshake\.publishUiConfig\(resolvedLocale, bootstrapState\.bootstrap\.config\.launcher\.label\)/);
+  assert.match(appSource, /event\.key !== 'Escape' \|\| event\.defaultPrevented \|\| event\.isComposing/);
+  assert.match(appSource, /shellHandshake\.requestClose\(\)/);
+  assert.match(handshakeSource, /createPandaChatWidgetCloseRequest/);
+  assert.match(handshakeSource, /createPandaChatWidgetUiConfig/);
+});
+
+test('design preview uses real presentation without visitor network calls and validates its parent', () => {
+  assert.match(mainSource, /searchParams\.get\('designPreview'\) === '1'/);
+  assert.match(designPreviewSource, /event\.source !== window\.parent \|\| event\.origin !== parentOrigin/);
+  assert.match(designPreviewSource, /window\.parent\.postMessage\(\{ type: DESIGN_PREVIEW_READY_MESSAGE \}, parentOrigin\)/);
+  assert.match(designPreviewSource, /<WidgetHeader/);
+  assert.match(designPreviewSource, /<WidgetEmptyConversation/);
+  assert.match(designPreviewSource, /<WidgetComposer/);
+  assert.doesNotMatch(designPreviewSource, /loadWidgetBootstrap|createWidgetVisitorSession|createWidgetConversation|listWidgetMessages|sendWidgetMessage|subscribeToWidgetMessages|\bfetch\(/);
 });
 
 
@@ -218,9 +243,9 @@ test('widget states keep static live text separate from optional actions', () =>
   assert.match(stateMessage, /<div key=\{role\} className="widget-state__content" role=\{role\} aria-live=/);
   assert.match(stateMessage, /<\/div>\s*\{action\}\s*<\/section>/);
   assert.doesNotMatch(stateMessage.match(/<section[^>]*>/)?.[0] ?? '', /role=|aria-live=/);
-  assert.match(appSource, /title="Loading chat…" body="This should only take a moment\."/);
-  assert.match(appSource, /title="Starting chat…" body="Connecting you now\."/);
-  assert.match(appSource, /title="Chat is unavailable" body="Please try again later\." role="alert"/);
+  assert.match(appSource, /title=\{translations\.loadingTitle\} body=\{translations\.loadingBody\}/);
+  assert.match(appSource, /title=\{translations\.startingTitle\} body=\{translations\.startingBody\}/);
+  assert.match(appSource, /title=\{translations\.unavailableTitle\} body=\{translations\.unavailableBody\} role="alert"/);
   assert.match(stylesSource, /\.widget-state__content \{[\s\S]*display: grid;[\s\S]*place-items: center;/);
   assert.doesNotMatch(`${appSource}\n${viewSource}\n${stylesSource}`, /dangerouslySetInnerHTML|innerHTML|insertAdjacentHTML|cssText|url\(/);
 });
@@ -247,10 +272,10 @@ test('widget chat retry source contract keeps one guarded initialization chain',
   );
   assert.match(widgetChat, /return \(\) => \{\s*isCurrent = false;\s*subscription\?\.close\(\);/);
 
-  assert.match(retryMarkup, /title="Chat couldn’t start"/);
-  assert.match(retryMarkup, /body="Try again now, or come back later\."/);
+  assert.match(retryMarkup, /title=\{translations\.startFailedTitle\}/);
+  assert.match(retryMarkup, /body=\{translations\.startFailedBody\}/);
   assert.match(retryMarkup, /role="alert"/);
-  assert.match(retryMarkup, /<button className="widget-state__action" type="button" onClick=\{handleRetry\}>\s*Try again\s*<\/button>/);
+  assert.match(retryMarkup, /<button className="widget-state__action" type="button" onClick=\{handleRetry\}>\s*\{translations\.retry\}\s*<\/button>/);
   assert.doesNotMatch(retryMarkup, /publicKey|visitorSession|conversation|https?:|statusCode|response|owner|Panda|Gateway/i);
 
   assert.match(stylesSource, /\.widget-state__action \{[\s\S]*min-height: 36px;[\s\S]*background: var\(--widget-primary\);/);
@@ -267,7 +292,7 @@ test('chat presentation follows the SalesPanda message and composer hierarchy', 
   assert.match(appSource, /className="widget-chat__messages"[\s\S]*aria-live="polite"[\s\S]*ref=\{messageScrollRef\}/);
   assert.match(viewSource, /className="widget-chat__message-list"/);
   assert.match(viewSource, /data-sender=\{message\.sender\}/);
-  assert.match(viewSource, /className="sr-only">\{message\.sender === 'visitor' \? 'You' : assistantName\}/);
+  assert.match(viewSource, /className="sr-only">\{message\.sender === 'visitor' \? translations\.you : assistantName\}/);
   assert.match(stylesSource, /\.widget-chat__messages \{[\s\S]*min-height: 0;[\s\S]*overflow-x: hidden;[\s\S]*overflow-y: auto;/);
   assert.match(stylesSource, /\.widget-chat__message-list \{[\s\S]*display: flex;[\s\S]*flex-direction: column;[\s\S]*list-style: none;/);
   assert.match(stylesSource, /\.widget-chat__message\[data-sender="visitor"\] \{[\s\S]*max-width: 85%;[\s\S]*align-self: flex-end;[\s\S]*border-radius: var\(--widget-message-radius\);[\s\S]*background: var\(--widget-bubble\);/);
@@ -282,7 +307,7 @@ test('chat presentation follows the SalesPanda message and composer hierarchy', 
   assert.match(stylesSource, /\.widget-chat__message-content (?:ul|h1|pre|code)/);
   assert.match(viewSource, /className="widget-chat__composer-control"/);
   assert.match(viewSource, /className="widget-chat__composer-footer"/);
-  assert.match(viewSource, /placeholder="Ask, search, or chat…"/);
+  assert.match(viewSource, /placeholder=\{translations\.composerPlaceholder\}/);
   assert.doesNotMatch(`${appSource}\n${viewSource}\n${stylesSource}`, /dangerouslySetInnerHTML|innerHTML|insertAdjacentHTML|cssText|url\(/);
 });
 
@@ -304,8 +329,8 @@ test('agent reply pending state drives the accessible SalesPanda typing bloom', 
   ]), false);
 
   assert.match(appSource, /const isAgentReplyPending = isWidgetAgentReplyPending\(chatState\.messageState\.messages\);/);
-  assert.match(viewSource, /showTyping \? \([\s\S]*<WidgetTypingIndicator assistantName=\{assistantName\} \/>[\s\S]*\) : null/);
-  assert.match(viewSource, /role="status" aria-label=\{`\$\{assistantName\} is typing`\}/);
+  assert.match(viewSource, /showTyping \? \([\s\S]*<WidgetTypingIndicator assistantName=\{assistantName\} translations=\{translations\} \/>[\s\S]*\) : null/);
+  assert.match(viewSource, /role="status" aria-label=\{`\$\{assistantName\} \$\{translations\.isTyping\}`\}/);
   assert.match(viewSource, /const TYPING_BLOOM_FRAMES = \['·', '•', '✦', '✶', '✹', '✺', '✹', '✶', '✦', '•'\] as const;/);
   assert.match(viewSource, /const TYPING_BLOOM_INTERVAL_MS = 120;/);
   assert.match(viewSource, /const TYPING_BLOOM_REDUCED_MOTION_FRAME_INDEX = 2;/);
@@ -324,13 +349,13 @@ test('widget chat source contract preserves reader position and offers one jump-
   const effectMatch = appSource.match(/useLayoutEffect\(\(\) => \{([\s\S]*?)\n  \}, \[readyConversationId, latestRenderedSeq\]\);/);
   const scrollHandlerMatch = appSource.match(/function handleMessageScroll\(\) \{([\s\S]*?)\n  \}\n\n  function handleJumpToLatest/);
   const jumpHandlerMatch = appSource.match(/function handleJumpToLatest\(\) \{([\s\S]*?)\n  \}\n\n  function handleRetry/);
-  const jumpButtonMatch = appSource.match(/<button className="widget-chat__jump-to-latest" type="button" onClick=\{handleJumpToLatest\}>\s*Jump to latest\s*<\/button>/);
+  const jumpButtonMatch = appSource.match(/<button className="widget-chat__jump-to-latest" type="button" onClick=\{handleJumpToLatest\}>\s*\{translations\.jumpToLatest\}\s*<\/button>/);
 
   assert.ok(effectMatch);
   assert.ok(scrollHandlerMatch);
   assert.ok(jumpHandlerMatch);
   assert.ok(jumpButtonMatch);
-  assert.equal(appSource.match(/Jump to latest/g)?.length, 1);
+  assert.equal(appSource.match(/translations\.jumpToLatest/g)?.length, 1);
   assert.match(appSource, /className="widget-chat__messages"[\s\S]*aria-live="polite"[\s\S]*ref=\{messageScrollRef\}[\s\S]*onScroll=\{handleMessageScroll\}/);
 
   const [, scrollHandlerBody] = scrollHandlerMatch;
@@ -382,20 +407,20 @@ test('composer interaction exposes multiline textarea submit affordance and acce
   assert.match(appSource, /const isSending = chatState\.sendStatus === 'sending';/);
   assert.match(appSource, /const canSend = !isSending && draftMessage\.trim\(\)\.length > 0;/);
   assert.match(appSource, /function submitDraftMessage\(\) \{[\s\S]*sendInFlightRef\.current \|\| chatState\.status !== 'ready'[\s\S]*const draftSource = draftMessageRef\.current;[\s\S]*const normalizedBody = draftSource\.trim\(\);[\s\S]*if \(!normalizedBody\)/);
-  assert.match(viewSource, /Press Enter to send\. Shift\+Enter for a new line\./);
-  assert.match(viewSource, /Sending…/);
-  assert.match(viewSource, /Couldn’t send\. Try again\./);
+  assert.match(viewSource, /translations\.composerHint/);
+  assert.match(viewSource, /translations\.sending/);
+  assert.match(viewSource, /translations\.sendFailed/);
   assert.match(viewSource, /<form className="widget-chat__composer" onSubmit=\{onSubmit\} data-send-status=\{sendStatus\} aria-busy=\{isSending\}>/);
   assert.match(viewSource, /htmlFor="widget-chat-message-input"/);
   assert.match(viewSource, /<textarea[\s\S]*id="widget-chat-message-input"[\s\S]*rows=\{1\}/);
   assert.match(appSource, /onKeyDown=\{handleComposerKeyDown\}/);
   assert.match(appSource, /resolveWidgetComposerKeyAction\(event, draftMessage\)/);
-  assert.match(viewSource, /placeholder="Ask, search, or chat…"/);
+  assert.match(viewSource, /placeholder=\{translations\.composerPlaceholder\}/);
   assert.match(viewSource, /autoComplete="off"/);
   assert.match(viewSource, /aria-describedby="widget-chat-composer-hint widget-chat-composer-status"/);
   assert.match(viewSource, /disabled=\{isSending\}/);
   assert.match(viewSource, /<button type="submit" disabled=\{!canSend\}/);
-  assert.match(viewSource, /aria-label=\{isSending \? 'Sending message' : 'Send message'\}/);
+  assert.match(viewSource, /aria-label=\{isSending \? translations\.sendingMessage : translations\.sendMessage\}/);
   assert.match(viewSource, /role=\{sendStatus === 'error' \? 'alert' : 'status'\}/);
   assert.match(stylesSource, /\.widget-chat__composer-control \{[\s\S]*border-radius: var\(--widget-control-radius\);/);
   assert.match(stylesSource, /\.widget-chat__composer textarea \{[\s\S]*min-height: 42px;[\s\S]*max-height: 144px;[\s\S]*resize: none;/);
@@ -589,7 +614,7 @@ ${stylesSource}`, /style=|cssText|dangerouslySetInnerHTML|innerHTML|insertAdjace
 });
 
 test('loaded bootstrap renders config-driven welcome text and chat safely', () => {
-  assert.match(appSource, /<WelcomeState bootstrap=\{state\.bootstrap\} bootstrapBaseHref=\{bootstrapBaseHref\} shellAuth=\{shellAuth\} \/>/);
+  assert.match(appSource, /<WelcomeState bootstrap=\{state\.bootstrap\} bootstrapBaseHref=\{bootstrapBaseHref\} shellAuth=\{shellAuth\} translations=\{translations\} \/>/);
   assert.match(appSource, /assistant\.displayName/);
   assert.match(appSource, /welcome\.title/);
   assert.match(appSource, /welcome\.subtitle/);
@@ -598,13 +623,13 @@ test('loaded bootstrap renders config-driven welcome text and chat safely', () =
   assert.match(appSource, /data-color-mode=\{theme\.colorMode\}/);
   assert.match(appSource, /data-accent=\{theme\.accent\}/);
   assert.match(appSource, /data-radius=\{theme\.radius\}/);
-  assert.match(appSource, /<WidgetHeader assistantName=\{assistant\.displayName\} \/>/);
+  assert.match(appSource, /<WidgetHeader assistantName=\{assistant\.displayName\} avatarUrl=\{assistant\.avatarUrl\} \/>/);
   assert.match(appSource, /welcomeTitle=\{welcome\.title\}/);
   assert.match(appSource, /welcomeSubtitle=\{welcome\.subtitle\}/);
   assert.match(appSource, /<WidgetChat[\s\S]*publicKey=\{bootstrap\.widget\.publicKey\}/);
   assert.match(appSource, /assistantName=\{assistant\.displayName\}/);
-  assert.match(appSource, /aria-label=\{`\$\{assistantName\} conversation`\}/);
-  assert.match(viewSource, /message\.sender === 'visitor' \? 'You' : assistantName/);
+  assert.match(appSource, /aria-label=\{`\$\{assistantName\} \$\{translations\.conversationLabel\}`\}/);
+  assert.match(viewSource, /message\.sender === 'visitor' \? translations\.you : assistantName/);
   assert.match(stylesSource, /\.widget-panel/);
   assert.match(stylesSource, /\.widget-panel--mode-light/);
   assert.match(stylesSource, /\.widget-panel--mode-dark/);

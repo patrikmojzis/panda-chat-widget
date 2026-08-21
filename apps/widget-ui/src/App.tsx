@@ -1,5 +1,11 @@
 import { type FormEvent, type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
+  getWidgetTranslations,
+  resolveWidgetLocale,
+  type ResolvedWidgetLocale,
+  type WidgetTranslations,
+} from '@panda-chat-widget/shared/widget-locale';
+import {
   applyWidgetChatMessage,
   createWidgetChatMessagesState,
   createWidgetClientMessageId,
@@ -71,6 +77,10 @@ export function App({ widgetPublicKey, bootstrapBaseHref, onShellReady, shellHan
   const [bootstrapState, setBootstrapState] = useState<WidgetBootstrapLoadState>(() =>
     initialBootstrapState(publicKey),
   );
+  const resolvedLocale: ResolvedWidgetLocale = bootstrapState.status === 'loaded'
+    ? resolveWidgetLocale(bootstrapState.bootstrap.config.locale, navigator.languages)
+    : 'en';
+  const translations = getWidgetTranslations(resolvedLocale);
 
   useLayoutEffect(() => {
     onShellReady?.();
@@ -109,12 +119,28 @@ export function App({ widgetPublicKey, bootstrapBaseHref, onShellReady, shellHan
     };
   }, [bootstrapBaseHref, publicKey, shellAuth.embedOrigin]);
 
+  useEffect(() => {
+    if (bootstrapState.status !== 'loaded') return;
+    document.documentElement.lang = resolvedLocale;
+    shellHandshake.publishUiConfig(resolvedLocale, bootstrapState.bootstrap.config.launcher.label);
+  }, [bootstrapState, resolvedLocale, shellHandshake]);
+
+  useEffect(() => {
+    const handleEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      shellHandshake.requestClose();
+    };
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
+  }, [shellHandshake]);
+
   return (
-    <main className="widget-shell" aria-label="Panda chat widget" data-state={bootstrapState.status}>
+    <main className="widget-shell" aria-label={translations.shellLabel} data-state={bootstrapState.status}>
       <BootstrapPlaceholder
         state={bootstrapState}
         bootstrapBaseHref={bootstrapBaseHref}
         shellAuth={shellAuth}
+        translations={translations}
       />
     </main>
   );
@@ -124,50 +150,52 @@ type BootstrapPlaceholderProps = {
   state: WidgetBootstrapLoadState;
   bootstrapBaseHref: string;
   shellAuth: ReturnType<WidgetShellHandshake['getSnapshot']>;
+  translations: Readonly<WidgetTranslations>;
 };
 
-function BootstrapPlaceholder({ state, bootstrapBaseHref, shellAuth }: BootstrapPlaceholderProps) {
+function BootstrapPlaceholder({ state, bootstrapBaseHref, shellAuth, translations }: BootstrapPlaceholderProps) {
   if (state.status === 'missing_key') {
-    return <WidgetStateMessage tone="error" title="Chat is not ready" body="Please try again later." role="alert" />;
+    return <WidgetStateMessage tone="error" title={translations.missingKeyTitle} body={translations.missingKeyBody} role="alert" />;
   }
 
   if (state.status === 'loading') {
-    return <WidgetStateMessage tone="loading" title="Loading chat…" body="This should only take a moment." />;
+    return <WidgetStateMessage tone="loading" title={translations.loadingTitle} body={translations.loadingBody} />;
   }
 
   if (state.status === 'error') {
-    return <WidgetStateMessage tone="error" title="Chat is unavailable" body="Please try again later." role="alert" />;
+    return <WidgetStateMessage tone="error" title={translations.unavailableTitle} body={translations.unavailableBody} role="alert" />;
   }
 
   if (state.bootstrap.auth.policy === 'require-authenticated' && shellAuth.auth !== 'authenticated') {
     if (shellAuth.auth === 'signing-in' || shellAuth.auth === 'anonymous') {
-      return <WidgetStateMessage tone="loading" title="Signing you in…" body="This should only take a moment." />;
+      return <WidgetStateMessage tone="loading" title={translations.signingInTitle} body={translations.loadingBody} />;
     }
-    return <WidgetStateMessage tone="error" title="Chat authentication failed" body="Refresh the page and try again." role="alert" />;
+    return <WidgetStateMessage tone="error" title={translations.authenticationFailedTitle} body={translations.authenticationFailedBody} role="alert" />;
   }
 
-  return <WelcomeState bootstrap={state.bootstrap} bootstrapBaseHref={bootstrapBaseHref} shellAuth={shellAuth} />;
+  return <WelcomeState bootstrap={state.bootstrap} bootstrapBaseHref={bootstrapBaseHref} shellAuth={shellAuth} translations={translations} />;
 }
 
 type WelcomeStateProps = {
   bootstrap: WidgetBootstrapResponse;
   bootstrapBaseHref: string;
   shellAuth: ReturnType<WidgetShellHandshake['getSnapshot']>;
+  translations: Readonly<WidgetTranslations>;
 };
 
-function WelcomeState({ bootstrap, bootstrapBaseHref, shellAuth }: WelcomeStateProps) {
+function WelcomeState({ bootstrap, bootstrapBaseHref, shellAuth, translations }: WelcomeStateProps) {
   const { assistant, theme: themeConfig, welcome } = bootstrap.config;
   const theme = resolveWidgetTheme(themeConfig);
 
   return (
     <section
       className={`widget-panel ${theme.className}`}
-      aria-label={`${assistant.displayName} chat`}
+      aria-label={`${assistant.displayName} ${translations.chatLabel}`}
       data-color-mode={theme.colorMode}
       data-accent={theme.accent}
       data-radius={theme.radius}
     >
-      <WidgetHeader assistantName={assistant.displayName} />
+      <WidgetHeader assistantName={assistant.displayName} avatarUrl={assistant.avatarUrl} />
       <WidgetChat
         publicKey={bootstrap.widget.publicKey}
         baseHref={bootstrapBaseHref}
@@ -176,6 +204,7 @@ function WelcomeState({ bootstrap, bootstrapBaseHref, shellAuth }: WelcomeStateP
         welcomeSubtitle={welcome.subtitle}
         identityToken={shellAuth.identityToken}
         embedOrigin={shellAuth.embedOrigin}
+        translations={translations}
       />
     </section>
   );
@@ -189,9 +218,10 @@ type WidgetChatProps = {
   welcomeSubtitle: string;
   identityToken: string | null;
   embedOrigin: string | null;
+  translations: Readonly<WidgetTranslations>;
 };
 
-function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeSubtitle, identityToken, embedOrigin }: WidgetChatProps) {
+function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeSubtitle, identityToken, embedOrigin, translations }: WidgetChatProps) {
   const [chatState, setChatState] = useState<WidgetChatState>({ status: 'loading' });
   const [initializationAttempt, setInitializationAttempt] = useState(0);
   const [draftMessage, setDraftMessage] = useState('');
@@ -600,19 +630,19 @@ function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeS
   }
 
   if (chatState.status === 'loading') {
-    return <WidgetStateMessage tone="loading" title="Starting chat…" body="Connecting you now." />;
+    return <WidgetStateMessage tone="loading" title={translations.startingTitle} body={translations.startingBody} />;
   }
 
   if (chatState.status === 'error') {
     return (
       <WidgetStateMessage
         tone="error"
-        title="Chat couldn’t start"
-        body="Try again now, or come back later."
+        title={translations.startFailedTitle}
+        body={translations.startFailedBody}
         role="alert"
         action={(
           <button className="widget-state__action" type="button" onClick={handleRetry}>
-            Try again
+            {translations.retry}
           </button>
         )}
       />
@@ -623,7 +653,7 @@ function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeS
   const canSend = !isSending && draftMessage.trim().length > 0;
   const isAgentReplyPending = isWidgetAgentReplyPending(chatState.messageState.messages);
   return (
-    <div className="widget-chat" aria-label={`${assistantName} conversation`}>
+    <div className="widget-chat" aria-label={`${assistantName} ${translations.conversationLabel}`}>
       <div className="widget-chat__message-region">
         <div
           className="widget-chat__messages"
@@ -638,12 +668,13 @@ function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeS
               assistantName={assistantName}
               messages={chatState.messageState.messages}
               showTyping={isAgentReplyPending}
+              translations={translations}
             />
           )}
         </div>
         {showJumpToLatest ? (
           <button className="widget-chat__jump-to-latest" type="button" onClick={handleJumpToLatest}>
-            Jump to latest
+            {translations.jumpToLatest}
           </button>
         ) : null}
       </div>
@@ -653,6 +684,7 @@ function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeS
         isSending={isSending}
         sendStatus={chatState.sendStatus}
         textareaRef={composerTextareaRef}
+        translations={translations}
         onChange={(event) => {
           pendingSendAttemptRef.current = null;
           draftMessageRef.current = event.target.value;

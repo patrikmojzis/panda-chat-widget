@@ -4,13 +4,16 @@ import { Pool } from 'pg';
 import type { PoolConfig } from 'pg';
 
 import type { DatabaseConfig } from './config.ts';
+import type { WidgetLocale } from '@panda-chat-widget/shared/widget-locale';
 
 type Timestamp = ColumnType<Date, Date | string | undefined, Date | string>;
 type NullableTimestamp = ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
 type NullableText = ColumnType<string | null, string | null | undefined, string | null>;
+type NullableBytes = ColumnType<Buffer | null, Buffer | null | undefined, Buffer | null>;
 
 export type ConversationStatus = 'open' | 'closed';
 export type MessageSender = 'visitor' | 'agent' | 'system';
+export type MessageKind = 'message' | 'progress';
 export type PandaDeliveryIntentStatus = 'queued' | 'claimed' | 'sent' | 'replied' | 'failed';
 export type PandaConnectionTestStatus = 'success' | 'failed';
 export type PandaGatewayMtlsCredentialState = 'pending' | 'active';
@@ -57,6 +60,9 @@ export type WidgetsTable = {
   public_key: string;
   name: string;
   assistant_display_name: Generated<string>;
+  assistant_avatar_bytes: NullableBytes;
+  assistant_avatar_sha256: NullableText;
+  assistant_avatar_updated_at: NullableTimestamp;
   launcher_label: Generated<string>;
   launcher_icon: Generated<string>;
   welcome_title: Generated<string>;
@@ -64,6 +70,7 @@ export type WidgetsTable = {
   theme_color_mode: Generated<string>;
   theme_accent: Generated<string>;
   theme_radius: Generated<string>;
+  locale: Generated<WidgetLocale>;
   auth_policy: Generated<WidgetAuthPolicy>;
   enabled: Generated<boolean>;
   created_at: Timestamp;
@@ -123,6 +130,8 @@ export type MessagesTable = {
   conversation_id: string;
   seq: number;
   sender: MessageSender;
+  message_kind: Generated<MessageKind>;
+  reply_to_message_id: NullableText;
   client_message_id: NullableText;
   body: string;
   created_at: Timestamp;

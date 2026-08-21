@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { isWidgetLocale, type WidgetLocale } from '@panda-chat-widget/shared/widget-locale';
 
 import type { DatabaseClient, WidgetAuthPolicy } from './db.ts';
 import { matchOriginToAllowedDomains, type AllowedDomainRecord } from './origin-domain.ts';
@@ -18,6 +19,7 @@ export type WidgetLauncherIconToken = 'message';
 export type WidgetBootstrapConfig = {
   assistant: {
     displayName: string;
+    avatarUrl: string | null;
   };
   launcher: {
     label: string;
@@ -32,11 +34,13 @@ export type WidgetBootstrapConfig = {
     accent: WidgetAccentToken;
     radius: WidgetRadiusToken;
   };
+  locale: WidgetLocale;
 };
 
 export const DEFAULT_WIDGET_BOOTSTRAP_CONFIG = {
   assistant: {
     displayName: 'Support',
+    avatarUrl: null,
   },
   launcher: {
     label: 'Chat',
@@ -51,6 +55,7 @@ export const DEFAULT_WIDGET_BOOTSTRAP_CONFIG = {
     accent: 'blue',
     radius: 'md',
   },
+  locale: 'en',
 } as const satisfies WidgetBootstrapConfig;
 
 export type WidgetBootstrapResponse = {
@@ -144,6 +149,8 @@ export async function loadEnabledAllowedDomains(
 
 export type WidgetBootstrapConfigRow = {
   assistant_display_name?: string | null;
+  assistant_avatar_sha256?: string | null;
+  public_key?: string | null;
   launcher_label?: string | null;
   launcher_icon?: string | null;
   welcome_title?: string | null;
@@ -151,6 +158,7 @@ export type WidgetBootstrapConfigRow = {
   theme_color_mode?: string | null;
   theme_accent?: string | null;
   theme_radius?: string | null;
+  locale?: string | null;
 };
 
 export async function loadWidgetBootstrapConfig(
@@ -161,6 +169,8 @@ export async function loadWidgetBootstrapConfig(
     .selectFrom('widgets')
     .select([
       'assistant_display_name',
+      'assistant_avatar_sha256',
+      'public_key',
       'launcher_label',
       'launcher_icon',
       'welcome_title',
@@ -168,6 +178,7 @@ export async function loadWidgetBootstrapConfig(
       'theme_color_mode',
       'theme_accent',
       'theme_radius',
+      'locale',
     ])
     .where('id', '=', widgetId)
     .executeTakeFirst() as WidgetBootstrapConfigRow | undefined;
@@ -179,6 +190,7 @@ export function toWidgetBootstrapConfig(row: WidgetBootstrapConfigRow | undefine
   return {
     assistant: {
       displayName: readPlainText(row?.assistant_display_name, DEFAULT_WIDGET_BOOTSTRAP_CONFIG.assistant.displayName),
+      avatarUrl: readAvatarUrl(row?.public_key, row?.assistant_avatar_sha256),
     },
     launcher: {
       label: readPlainText(row?.launcher_label, DEFAULT_WIDGET_BOOTSTRAP_CONFIG.launcher.label),
@@ -195,7 +207,13 @@ export function toWidgetBootstrapConfig(row: WidgetBootstrapConfigRow | undefine
       accent: row?.theme_accent === 'blue' ? row.theme_accent : DEFAULT_WIDGET_BOOTSTRAP_CONFIG.theme.accent,
       radius: row?.theme_radius === 'md' ? row.theme_radius : DEFAULT_WIDGET_BOOTSTRAP_CONFIG.theme.radius,
     },
+    locale: isWidgetLocale(row?.locale) ? row.locale : DEFAULT_WIDGET_BOOTSTRAP_CONFIG.locale,
   };
+}
+
+function readAvatarUrl(publicKey: string | null | undefined, sha256: string | null | undefined): string | null {
+  if (!publicKey || !/^[0-9a-f]{64}$/.test(sha256 ?? '')) return null;
+  return `/api/widgets/${encodeURIComponent(publicKey)}/avatar/${sha256}.png`;
 }
 
 function readPlainText(value: string | null | undefined, fallback: string): string {

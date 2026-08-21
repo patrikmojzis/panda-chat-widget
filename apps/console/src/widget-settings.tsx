@@ -54,17 +54,14 @@ import { Textarea } from '@/components/ui/textarea';
 import { PageHeader } from './console-presentation';
 import { AlertCircle, ArrowLeft } from 'lucide-react';
 import { toast } from 'sonner';
+import {
+  designDraftFromSettings,
+  designInputFromDraft,
+  WidgetDesignEditor,
+  type WidgetDesignDraft,
+} from './widget-design-editor';
 
 type SubmitState = 'idle' | 'submitting' | 'error';
-
-type WidgetSettingsForm = {
-  name: string;
-  assistantDisplayName: string;
-  launcherLabel: string;
-  welcomeTitle: string;
-  welcomeSubtitle: string;
-  colorMode: 'light' | 'dark' | 'system';
-};
 
 type PandaConnectionDraft = {
   gatewayBaseUrl: string;
@@ -90,7 +87,7 @@ export function WidgetSettingsPage({
   widgetId: string;
 }) {
   const [state, setState] = useState<WidgetSettingsState>({ status: 'loading' });
-  const [form, setForm] = useState<WidgetSettingsForm | null>(null);
+  const [form, setForm] = useState<WidgetDesignDraft | null>(null);
   const [domainDraft, setDomainDraft] = useState('');
   const [pandaConnection, setPandaConnection] = useState<PandaWidgetConnection | null>(null);
   const [connectionDraft, setConnectionDraft] = useState<PandaConnectionDraft>(emptyConnectionDraft());
@@ -122,7 +119,7 @@ export function WidgetSettingsPage({
 
         if (isCurrent) {
           setState({ status: 'ready', settings, domains });
-          setForm(formFromSettings(settings));
+          setForm(designDraftFromSettings(settings));
           setPandaConnection(connection);
           setConnectionDraft(connectionDraftFromConnection(connection));
           setOneTimeReplyToken(null);
@@ -160,7 +157,7 @@ export function WidgetSettingsPage({
       getPandaWidgetConnection(siteId, widgetId),
     ]);
     setState({ status: 'ready', settings, domains });
-    setForm(formFromSettings(settings));
+    setForm(designDraftFromSettings(settings));
     setPandaConnection(connection);
     setConnectionDraft(connectionDraftFromConnection(connection));
     setCopiedSnippet(null);
@@ -176,21 +173,13 @@ export function WidgetSettingsPage({
     setSubmitState('submitting');
 
     try {
-      const input: UpdateWidgetSettingsInput = {
-        name: form.name,
-        config: {
-          assistant: { displayName: form.assistantDisplayName },
-          launcher: { label: form.launcherLabel, icon: 'message' },
-          welcome: { title: form.welcomeTitle, subtitle: form.welcomeSubtitle },
-          theme: { colorMode: form.colorMode, accent: 'blue', radius: 'md' },
-        },
-      };
+      const input: UpdateWidgetSettingsInput = designInputFromDraft(form);
       const settings = await updateWidgetSettings(siteId, widgetId, input);
       if (state.status === 'ready') {
         setState({ status: 'ready', settings, domains: state.domains });
       }
 
-      setForm(formFromSettings(settings));
+      setForm(designDraftFromSettings(settings));
       setSubmitState('idle');
       toast.success('Widget settings saved');
     } catch (error) {
@@ -530,13 +519,6 @@ export function WidgetSettingsPage({
 
   const snippet = state.settings.install.snippet;
   const hasSnippet = state.settings.install.snippetAvailable && snippet !== null;
-  const canSaveSettings = Boolean(
-    form.name.trim() &&
-    form.assistantDisplayName.trim() &&
-    form.launcherLabel.trim() &&
-    form.welcomeTitle.trim() &&
-    form.welcomeSubtitle.trim(),
-  );
   const mtlsOriginWillChange = pandaConnection.mtls.status !== 'disabled' &&
     originsDiffer(pandaConnection.gatewayBaseUrl, connectionDraft.gatewayBaseUrl);
 
@@ -603,55 +585,14 @@ export function WidgetSettingsPage({
         </TabsList>
 
         <TabsContent className="pt-4" value="copy">
-          <Card className="shadow-none">
-            <form onSubmit={handleSettingsSubmit} aria-busy={submitState === 'submitting'}>
-              <CardHeader className="space-y-2">
-                <h3 className="font-semibold leading-none tracking-tight">Appearance and welcome copy</h3>
-                <CardDescription>Customize the safe text and theme tokens shown to visitors.</CardDescription>
-              </CardHeader>
-              <CardContent className="grid gap-4">
-                <FieldGroup className="gap-4 sm:grid sm:grid-cols-2">
-                  <Field>
-                    <FieldLabel htmlFor="widget-settings-name">Widget name</FieldLabel>
-                    <Input id="widget-settings-name" value={form.name} onChange={(event) => setForm({ ...form, name: event.currentTarget.value })} disabled={submitState === 'submitting'} />
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor="widget-settings-assistant">Assistant display name</FieldLabel>
-                    <Input id="widget-settings-assistant" value={form.assistantDisplayName} onChange={(event) => setForm({ ...form, assistantDisplayName: event.currentTarget.value })} disabled={submitState === 'submitting'} />
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor="widget-settings-launcher">Launcher label</FieldLabel>
-                    <Input id="widget-settings-launcher" value={form.launcherLabel} onChange={(event) => setForm({ ...form, launcherLabel: event.currentTarget.value })} disabled={submitState === 'submitting'} />
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor="widget-settings-color-mode">Theme color mode</FieldLabel>
-                    <Select value={form.colorMode} onValueChange={(colorMode: WidgetSettingsForm['colorMode']) => setForm({ ...form, colorMode })} disabled={submitState === 'submitting'}>
-                      <SelectTrigger id="widget-settings-color-mode" className="w-full"><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="system">System</SelectItem>
-                        <SelectItem value="light">Light</SelectItem>
-                        <SelectItem value="dark">Dark</SelectItem>
-                      </SelectContent>
-                    </Select>
-                    <FieldDescription>Choose whether the widget follows the visitor device or uses a fixed theme.</FieldDescription>
-                  </Field>
-                  <Field className="sm:col-span-2">
-                    <FieldLabel htmlFor="widget-settings-title-input">Welcome title</FieldLabel>
-                    <Input id="widget-settings-title-input" value={form.welcomeTitle} onChange={(event) => setForm({ ...form, welcomeTitle: event.currentTarget.value })} disabled={submitState === 'submitting'} />
-                  </Field>
-                  <Field className="sm:col-span-2">
-                    <FieldLabel htmlFor="widget-settings-subtitle">Welcome subtitle</FieldLabel>
-                    <Textarea id="widget-settings-subtitle" value={form.welcomeSubtitle} onChange={(event) => setForm({ ...form, welcomeSubtitle: event.currentTarget.value })} disabled={submitState === 'submitting'} />
-                    <FieldDescription>Shown beneath the welcome title before the visitor starts chatting.</FieldDescription>
-                  </Field>
-                </FieldGroup>
-                <FormStatus id="widget-settings-error" state={submitState} error="Settings could not be saved. Check the plain text fields and try again." />
-                <div className="flex flex-wrap gap-2">
-                  <Button type="submit" disabled={submitState === 'submitting' || !canSaveSettings}>Save settings</Button>
-                </div>
-              </CardContent>
-            </form>
-          </Card>
+          <WidgetDesignEditor
+            draft={form}
+            savedSettings={state.settings}
+            submitState={submitState}
+            onChange={setForm}
+            onReset={() => setForm(designDraftFromSettings(state.settings))}
+            onSubmit={handleSettingsSubmit}
+          />
         </TabsContent>
 
         <TabsContent className="pt-4" value="identity">
@@ -1046,10 +987,6 @@ function ProxySetupGuide({
       </Tabs>
     </div>
   );
-}
-
-function formFromSettings(settings: ConsoleWidgetSettings): WidgetSettingsForm {
-  return { name: settings.widget.name, assistantDisplayName: settings.config.assistant.displayName, launcherLabel: settings.config.launcher.label, welcomeTitle: settings.config.welcome.title, welcomeSubtitle: settings.config.welcome.subtitle, colorMode: settings.config.theme.colorMode };
 }
 
 function emptyConnectionDraft(): PandaConnectionDraft {

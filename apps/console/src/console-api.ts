@@ -50,6 +50,7 @@ export type ConsoleWidget = {
 export type WidgetBootstrapConfig = {
   assistant: {
     displayName: string;
+    avatarUrl: string | null;
   };
   launcher: {
     label: string;
@@ -64,6 +65,7 @@ export type WidgetBootstrapConfig = {
     accent: 'blue';
     radius: 'md';
   };
+  locale: 'auto' | 'en' | 'sk' | 'cs';
 };
 
 export type ConsoleWidgetInstall = {
@@ -104,6 +106,7 @@ export type UpdateWidgetSettingsInput = {
   config?: {
     assistant?: {
       displayName?: string;
+      avatar?: { pngBase64: string } | null;
     };
     launcher?: {
       label?: string;
@@ -118,6 +121,7 @@ export type UpdateWidgetSettingsInput = {
       accent?: 'blue';
       radius?: 'md';
     };
+    locale?: 'auto' | 'en' | 'sk' | 'cs';
   };
 };
 

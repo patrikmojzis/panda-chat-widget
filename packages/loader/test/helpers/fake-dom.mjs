@@ -33,6 +33,7 @@ export class FakeElement {
     this.contentWindow = tagName === 'iframe' ? new FakeWindow() : null;
     this._capturedPointers = new Set();
     this._bounds = { left: 0, top: 0, width: 480, height: 704 };
+    this.focusOptions = null;
   }
 
   setAttribute(name, value) {
@@ -76,6 +77,7 @@ export class FakeElement {
   }
 
   click() { this.fire('click'); }
+  focus(options) { this.focusOptions = options ?? {}; }
   fireLoad() { this.fire('load'); }
   fireError() { this.fire('error'); }
 

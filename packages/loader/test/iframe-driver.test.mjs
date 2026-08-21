@@ -70,7 +70,7 @@ test('iframe load starts an exact-origin handshake and shell-ready settles initi
   });
   assert.deepEqual(events, ['ready']);
   assert.equal(clock.pendingCount, 0);
-  assert.equal(document.defaultView.countListeners(), 1);
+  assert.equal(document.defaultView.countListeners(), 2);
   iframe.fireError();
   clock.advance(10_000);
   assert.deepEqual(events, ['ready']);
@@ -184,8 +184,67 @@ test('desktop drag handle clamps the panel and closing restores the bottom-right
   mounted.driver.setVisibility(false);
   assert.equal(container.style.getPropertyValue('transform'), '');
   assert.equal(container.style.getPropertyValue('left'), '');
-  assert.equal(mounted.document.defaultView.countListeners(), 1);
+  assert.equal(mounted.document.defaultView.countListeners(), 2);
 
+  mounted.driver.destroy();
+  assert.equal(mounted.document.defaultView.countListeners(), 0);
+});
+
+test('resolved UI configuration localizes host labels only from the exact iframe origin', () => {
+  const mounted = mountDriver();
+  const panel = mounted.document.getElementById('panda-chat-widget-panel');
+  const closeButton = panel.children.find((child) => child.tagName === 'button');
+  const launcher = mounted.document.getElementById('panda-chat-widget-launcher').children.find((child) => child.tagName === 'button');
+  mounted.iframe.fireLoad();
+  mounted.document.defaultView.fireMessage({
+    source: mounted.iframe.contentWindow,
+    origin: 'https://widget.example',
+    data: { type: 'panda-chat-widget:shell-ready', protocolVersion: 2 },
+  });
+
+  mounted.document.defaultView.fireMessage({
+    source: mounted.iframe.contentWindow,
+    origin: 'https://attacker.example',
+    data: { type: 'panda-chat-widget:ui-config', protocolVersion: 2, locale: 'sk', launcherLabel: 'Pomoc' },
+  });
+  assert.equal(launcher.getAttribute('aria-label'), 'Open chat');
+
+  mounted.document.defaultView.fireMessage({
+    source: mounted.iframe.contentWindow,
+    origin: 'https://widget.example',
+    data: { type: 'panda-chat-widget:ui-config', protocolVersion: 2, locale: 'sk', launcherLabel: 'Pomoc' },
+  });
+  assert.equal(launcher.getAttribute('aria-label'), 'Pomoc');
+  assert.equal(panel.getAttribute('aria-label'), 'Chat');
+  assert.equal(closeButton.getAttribute('aria-label'), 'Zavrieť chat');
+  assert.equal(mounted.iframe.getAttribute('title'), 'Chat Panda');
+  mounted.driver.destroy();
+});
+
+test('Escape and exact-origin iframe close requests close only an open widget and restore launcher focus', () => {
+  const mounted = mountDriver();
+  const launcher = mounted.document.getElementById('panda-chat-widget-launcher').children.find((child) => child.tagName === 'button');
+  mounted.iframe.fireLoad();
+  mounted.document.defaultView.fireMessage({ source: mounted.iframe.contentWindow, origin: 'https://widget.example', data: { type: 'panda-chat-widget:shell-ready', protocolVersion: 2 } });
+
+  mounted.document.defaultView.fire('keydown', { key: 'Escape', defaultPrevented: false, isComposing: false });
+  assert.deepEqual(mounted.events, ['ready']);
+
+  mounted.driver.setVisibility(true);
+  mounted.document.defaultView.fire('keydown', { key: 'Escape', defaultPrevented: true, isComposing: false });
+  mounted.document.defaultView.fire('keydown', { key: 'Escape', defaultPrevented: false, isComposing: true });
+  assert.deepEqual(mounted.events, ['ready']);
+  mounted.document.defaultView.fire('keydown', { key: 'Escape', defaultPrevented: false, isComposing: false });
+  assert.deepEqual(mounted.events, ['ready', 'visibility:false']);
+
+  mounted.driver.setVisibility(false);
+  assert.deepEqual(launcher.focusOptions, { preventScroll: true });
+  mounted.driver.setVisibility(true);
+  mounted.document.defaultView.fireMessage({ source: {}, origin: 'https://widget.example', data: { type: 'panda-chat-widget:close-request', protocolVersion: 2 } });
+  mounted.document.defaultView.fireMessage({ source: mounted.iframe.contentWindow, origin: 'https://attacker.example', data: { type: 'panda-chat-widget:close-request', protocolVersion: 2 } });
+  assert.deepEqual(mounted.events, ['ready', 'visibility:false']);
+  mounted.document.defaultView.fireMessage({ source: mounted.iframe.contentWindow, origin: 'https://widget.example', data: { type: 'panda-chat-widget:close-request', protocolVersion: 2 } });
+  assert.deepEqual(mounted.events, ['ready', 'visibility:false', 'visibility:false']);
   mounted.driver.destroy();
   assert.equal(mounted.document.defaultView.countListeners(), 0);
 });

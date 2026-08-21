@@ -9,7 +9,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit --pretty false",
     "check": "pnpm typecheck && pnpm build && pnpm test"
   },
-  "description": "Shared visitor identity contract.",
+  "description": "Shared visitor identity, widget UI, and loader contracts.",
   "main": "./dist/visitor-identity.js",
   "types": "./dist/visitor-identity.d.ts",
   "exports": {
@@ -20,6 +20,14 @@
     "./widget-protocol": {
       "types": "./dist/widget-protocol.d.ts",
       "import": "./dist/widget-protocol.js"
+    },
+    "./widget-locale": {
+      "types": "./dist/widget-locale.d.ts",
+      "import": "./dist/widget-locale.js"
+    },
+    "./widget-brand": {
+      "types": "./dist/widget-brand.d.ts",
+      "import": "./dist/widget-brand.js"
     }
   },
   "files": [

@@ -56,7 +56,8 @@ test('iframe shell matches the SalesPanda floating panel and mobile dialog geome
   assert.match(source, /width: min\(480px,/);
   assert.match(source, /height: min\(704px,/);
   assert.match(source, /width: 40px;[\s\S]*height: 40px;/);
-  assert.match(source, /content: "✦";/);
+  assert.match(source, /PANDA_SPARKLE_PATHS/);
+  assert.match(source, /border: 1px solid rgba\(255, 255, 255, 0\.72\);/);
   assert.match(source, /PANEL_DRAG_HANDLE_CLASS/);
   assert.match(source, /setPointerCapture\(event\.pointerId\)/);
   assert.match(source, /translate3d\(\$\{Math\.round\(position\.x\)\}px, \$\{Math\.round\(position\.y\)\}px, 0\)/);

@@ -101,7 +101,9 @@ function createFakeDatabase(options: FakeDatabaseOptions): FakeDatabase {
 
 
 const DEFAULT_WIDGET_CONFIG_ROW = {
+  public_key: DEMO_SEED_DATA.publicWidgetKey,
   assistant_display_name: 'Support',
+  assistant_avatar_sha256: null,
   launcher_label: 'Chat',
   launcher_icon: 'message',
   welcome_title: 'Hi there',
@@ -109,6 +111,7 @@ const DEFAULT_WIDGET_CONFIG_ROW = {
   theme_color_mode: 'system',
   theme_accent: 'blue',
   theme_radius: 'md',
+  locale: 'en',
 } satisfies WidgetBootstrapConfigRow;
 
 
@@ -139,6 +142,7 @@ test('default widget bootstrap config uses plain text and tokenized values', () 
   assert.deepEqual(DEFAULT_WIDGET_BOOTSTRAP_CONFIG, {
     assistant: {
       displayName: 'Support',
+      avatarUrl: null,
     },
     launcher: {
       label: 'Chat',
@@ -153,6 +157,7 @@ test('default widget bootstrap config uses plain text and tokenized values', () 
       accent: 'blue',
       radius: 'md',
     },
+    locale: 'en',
   });
 
   const plainTextValues = [
@@ -229,7 +234,9 @@ test('GET /api/widgets/:publicKey/bootstrap returns persisted safe config fields
   const fake = createFakeDatabase({
     widget: enabledDemoWidget(),
     widgetConfig: {
+      public_key: DEMO_SEED_DATA.publicWidgetKey,
       assistant_display_name: 'Helper',
+      assistant_avatar_sha256: 'a'.repeat(64),
       launcher_label: 'Ask us',
       launcher_icon: 'message',
       welcome_title: 'Welcome in',
@@ -237,6 +244,7 @@ test('GET /api/widgets/:publicKey/bootstrap returns persisted safe config fields
       theme_color_mode: 'dark',
       theme_accent: 'blue',
       theme_radius: 'md',
+      locale: 'sk',
     },
     allowedDomains: [{ domain: 'localhost', enabled: true }],
   });
@@ -251,10 +259,11 @@ test('GET /api/widgets/:publicKey/bootstrap returns persisted safe config fields
 
     assert.equal(response.statusCode, 200);
     assert.deepEqual(response.json().config, {
-      assistant: { displayName: 'Helper' },
+      assistant: { displayName: 'Helper', avatarUrl: `/api/widgets/${DEMO_SEED_DATA.publicWidgetKey}/avatar/${'a'.repeat(64)}.png` },
       launcher: { label: 'Ask us', icon: 'message' },
       welcome: { title: 'Welcome in', subtitle: 'Plain text only.' },
       theme: { colorMode: 'dark', accent: 'blue', radius: 'md' },
+      locale: 'sk',
     });
     assertNoPandaConnectionFields(response.json());
     assert.deepEqual(fake.configWidgetLookups, ['widget-id']);

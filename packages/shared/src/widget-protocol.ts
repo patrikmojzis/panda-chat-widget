@@ -5,6 +5,10 @@ export const PANDA_CHAT_WIDGET_SHELL_READY = 'panda-chat-widget:shell-ready' as 
 export const PANDA_CHAT_WIDGET_SIGN_IN = 'panda-chat-widget:sign-in' as const;
 export const PANDA_CHAT_WIDGET_SIGN_OUT = 'panda-chat-widget:sign-out' as const;
 export const PANDA_CHAT_WIDGET_AUTH_RESULT = 'panda-chat-widget:auth-result' as const;
+export const PANDA_CHAT_WIDGET_CLOSE_REQUEST = 'panda-chat-widget:close-request' as const;
+export const PANDA_CHAT_WIDGET_UI_CONFIG = 'panda-chat-widget:ui-config' as const;
+
+import { isResolvedWidgetLocale, type ResolvedWidgetLocale } from './widget-locale.js';
 
 export type PandaChatWidgetProtocolAuth = 'anonymous' | 'authenticated' | 'expired' | 'error';
 
@@ -34,6 +38,18 @@ export type PandaChatWidgetAuthResult = {
   protocolVersion: typeof PANDA_CHAT_WIDGET_PROTOCOL_VERSION;
   auth: PandaChatWidgetProtocolAuth;
   errorCode?: 'AUTH_REJECTED' | 'AUTH_EXPIRED';
+};
+
+export type PandaChatWidgetCloseRequest = {
+  type: typeof PANDA_CHAT_WIDGET_CLOSE_REQUEST;
+  protocolVersion: typeof PANDA_CHAT_WIDGET_PROTOCOL_VERSION;
+};
+
+export type PandaChatWidgetUiConfig = {
+  type: typeof PANDA_CHAT_WIDGET_UI_CONFIG;
+  protocolVersion: typeof PANDA_CHAT_WIDGET_PROTOCOL_VERSION;
+  locale: ResolvedWidgetLocale;
+  launcherLabel: string;
 };
 
 export function createPandaChatWidgetHandshake(): PandaChatWidgetHandshake {
@@ -70,6 +86,22 @@ export function createPandaChatWidgetAuthResult(
   };
 }
 
+export function createPandaChatWidgetCloseRequest(): PandaChatWidgetCloseRequest {
+  return { type: PANDA_CHAT_WIDGET_CLOSE_REQUEST, protocolVersion: PANDA_CHAT_WIDGET_PROTOCOL_VERSION };
+}
+
+export function createPandaChatWidgetUiConfig(
+  locale: ResolvedWidgetLocale,
+  launcherLabel: string,
+): PandaChatWidgetUiConfig {
+  return {
+    type: PANDA_CHAT_WIDGET_UI_CONFIG,
+    protocolVersion: PANDA_CHAT_WIDGET_PROTOCOL_VERSION,
+    locale,
+    launcherLabel,
+  };
+}
+
 export function isPandaChatWidgetHandshake(value: unknown): value is PandaChatWidgetHandshake {
   return isProtocolMessage(value, PANDA_CHAT_WIDGET_HANDSHAKE);
 }
@@ -94,6 +126,18 @@ export function isPandaChatWidgetAuthResult(value: unknown): value is PandaChatW
   return value.errorCode === undefined || value.errorCode === 'AUTH_REJECTED' || value.errorCode === 'AUTH_EXPIRED';
 }
 
+export function isPandaChatWidgetCloseRequest(value: unknown): value is PandaChatWidgetCloseRequest {
+  return isProtocolMessage(value, PANDA_CHAT_WIDGET_CLOSE_REQUEST);
+}
+
+export function isPandaChatWidgetUiConfig(value: unknown): value is PandaChatWidgetUiConfig {
+  return isProtocolMessage(value, PANDA_CHAT_WIDGET_UI_CONFIG)
+    && isResolvedWidgetLocale(value.locale)
+    && typeof value.launcherLabel === 'string'
+    && value.launcherLabel.trim().length > 0
+    && value.launcherLabel.length <= 100;
+}
+
 export function isPandaChatWidgetProtocolMessage(value: unknown): value is { type: string; protocolVersion: unknown } {
   if (!isRecord(value)) {
     return false;
@@ -103,7 +147,9 @@ export function isPandaChatWidgetProtocolMessage(value: unknown): value is { typ
     value.type === PANDA_CHAT_WIDGET_SHELL_READY ||
     value.type === PANDA_CHAT_WIDGET_SIGN_IN ||
     value.type === PANDA_CHAT_WIDGET_SIGN_OUT ||
-    value.type === PANDA_CHAT_WIDGET_AUTH_RESULT;
+    value.type === PANDA_CHAT_WIDGET_AUTH_RESULT ||
+    value.type === PANDA_CHAT_WIDGET_CLOSE_REQUEST ||
+    value.type === PANDA_CHAT_WIDGET_UI_CONFIG;
 }
 
 function isProtocolMessage(

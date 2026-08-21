@@ -71,6 +71,26 @@ test('PostgreSQL Panda delivery lifecycle', async (suite) => {
       assert.equal(await tableExists(database, 'widget_identity_providers'), true);
       assert.equal(await tableExists(database, 'authenticated_visitors'), true);
       assert.equal(await columnExists(database, 'widgets', 'auth_policy'), true);
+      assert.equal(await columnExists(database, 'widgets', 'locale'), true);
+      assert.equal(await columnExists(database, 'widgets', 'assistant_avatar_bytes'), true);
+      const existingDesign = await database
+        .selectFrom('widgets')
+        .select(['locale', 'assistant_avatar_bytes', 'assistant_avatar_sha256', 'assistant_avatar_updated_at'])
+        .where('id', '=', ids.widget)
+        .executeTakeFirstOrThrow();
+      assert.equal(existingDesign.locale, 'en');
+      assert.equal(existingDesign.assistant_avatar_bytes, null);
+      assert.equal(existingDesign.assistant_avatar_sha256, null);
+      assert.equal(existingDesign.assistant_avatar_updated_at, null);
+
+      await assert.rejects(sql`
+        update widgets set assistant_avatar_sha256 = ${'a'.repeat(64)} where id = ${ids.widget}
+      `.execute(database), (error) => error?.code === '23514');
+
+      assertMigrationSuccess(await migrator.migrateDown());
+      assert.equal(await columnExists(database, 'widgets', 'locale'), false);
+      assert.equal(await columnExists(database, 'widgets', 'assistant_avatar_bytes'), false);
+      assert.equal(await tableExists(database, 'widget_identity_providers'), true);
 
       assertMigrationSuccess(await migrator.migrateDown());
       assert.equal(await tableExists(database, 'widget_identity_providers'), false);

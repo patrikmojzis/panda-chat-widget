@@ -7,9 +7,13 @@ import {
   createPandaChatWidgetSignIn,
   createPandaChatWidgetSignOut,
   createPandaChatWidgetAuthResult,
+  createPandaChatWidgetCloseRequest,
+  createPandaChatWidgetUiConfig,
   isPandaChatWidgetHandshake,
   isPandaChatWidgetProtocolMessage,
   isPandaChatWidgetShellReady,
+  isPandaChatWidgetCloseRequest,
+  isPandaChatWidgetUiConfig,
 } from '../dist/widget-protocol.js';
 
 test('widget protocol creates and recognizes only exact versioned messages', () => {
@@ -21,6 +25,11 @@ test('widget protocol creates and recognizes only exact versioned messages', () 
   assert.deepEqual(createPandaChatWidgetSignIn('token'), { type: 'panda-chat-widget:sign-in', protocolVersion: 2, token: 'token' });
   assert.deepEqual(createPandaChatWidgetSignOut(), { type: 'panda-chat-widget:sign-out', protocolVersion: 2 });
   assert.deepEqual(createPandaChatWidgetAuthResult('authenticated'), { type: 'panda-chat-widget:auth-result', protocolVersion: 2, auth: 'authenticated' });
+  assert.deepEqual(createPandaChatWidgetCloseRequest(), { type: 'panda-chat-widget:close-request', protocolVersion: 2 });
+  assert.deepEqual(createPandaChatWidgetUiConfig('sk', 'Otvoriť chat'), { type: 'panda-chat-widget:ui-config', protocolVersion: 2, locale: 'sk', launcherLabel: 'Otvoriť chat' });
+  assert.equal(isPandaChatWidgetCloseRequest(createPandaChatWidgetCloseRequest()), true);
+  assert.equal(isPandaChatWidgetUiConfig(createPandaChatWidgetUiConfig('cs', 'Chat')), true);
+  assert.equal(isPandaChatWidgetUiConfig({ ...createPandaChatWidgetUiConfig('cs', 'Chat'), locale: 'de' }), false);
   assert.equal(isPandaChatWidgetHandshake(handshake), true);
   assert.equal(isPandaChatWidgetShellReady(shellReady), true);
   assert.equal(isPandaChatWidgetShellReady({ ...shellReady, protocolVersion: 1 }), false);

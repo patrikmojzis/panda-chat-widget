@@ -5,9 +5,13 @@ import {
   createPandaChatWidgetSignIn,
   createPandaChatWidgetSignOut,
   isPandaChatWidgetAuthResult,
+  isPandaChatWidgetCloseRequest,
   isPandaChatWidgetProtocolMessage,
   isPandaChatWidgetShellReady,
+  isPandaChatWidgetUiConfig,
 } from '@panda-chat-widget/shared/widget-protocol';
+import { PANDA_SPARKLE_PATHS, PANDA_SPARKLE_VIEW_BOX } from '@panda-chat-widget/shared/widget-brand';
+import { getWidgetTranslations, type ResolvedWidgetLocale } from '@panda-chat-widget/shared/widget-locale';
 
 import type { WidgetDriver, WidgetDriverCallbacks } from './driver.js';
 
@@ -20,15 +24,11 @@ const PANEL_CLASS = 'panda-chat-widget-panel';
 const PANEL_DRAG_HANDLE_CLASS = 'panda-chat-widget-panel-drag-handle';
 const PANEL_CLOSE_BUTTON_CLASS = 'panda-chat-widget-panel-close';
 const IFRAME_CLASS = 'panda-chat-widget-frame';
-const LAUNCHER_LABEL = 'Open chat';
-const LAUNCHER_OPEN_LABEL = 'Hide chat';
-const PANEL_LABEL = 'Chat widget';
-const IFRAME_TITLE = 'Panda chat widget';
 const WIDGET_IFRAME_PATH = 'widget.html';
-const CLOSE_LABEL = 'Close chat';
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 const DRAG_THRESHOLD_PX = 4;
 const COMPACT_BREAKPOINT_PX = 640;
+const SPARKLE_SVG = `<svg viewBox="${PANDA_SPARKLE_VIEW_BOX}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PANDA_SPARKLE_PATHS.map((path) => `<path d="${path}"></path>`).join('')}</svg>`;
 
 type Point = { x: number; y: number };
 
@@ -156,38 +156,25 @@ const STYLE_CSS = `
   width: 40px;
   height: 40px;
   overflow: hidden;
-  border: 0;
+  border: 1px solid rgba(255, 255, 255, 0.72);
   border-radius: 999px;
   background: #111827;
   color: #ffffff;
-  box-shadow: 0 10px 28px rgba(17, 24, 39, 0.24);
+  box-shadow: 0 0 0 2px rgba(17, 24, 39, 0.18), 0 10px 28px rgba(17, 24, 39, 0.24);
   cursor: pointer;
   font-size: 0;
   padding: 0;
   user-select: none;
   transition: transform 140ms ease, box-shadow 140ms ease;
 }
-#${LAUNCHER_CONTAINER_ID} .${LAUNCHER_BUTTON_CLASS}::before {
+#${LAUNCHER_CONTAINER_ID} .${LAUNCHER_BUTTON_CLASS} svg {
   position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  content: "✦";
-  font-size: 18px;
-  line-height: 1;
-}
-#${LAUNCHER_CONTAINER_ID} .${LAUNCHER_BUTTON_CLASS}::after {
-  position: absolute;
-  top: 9px;
-  right: 9px;
-  width: 3px;
-  height: 3px;
-  border-radius: 999px;
-  background: currentColor;
-  content: "";
+  inset: 9px;
+  width: 20px;
+  height: 20px;
 }
 #${LAUNCHER_CONTAINER_ID} .${LAUNCHER_BUTTON_CLASS}:hover {
-  box-shadow: 0 14px 34px rgba(17, 24, 39, 0.3);
+  box-shadow: 0 0 0 2px rgba(17, 24, 39, 0.18), 0 14px 34px rgba(17, 24, 39, 0.3);
   transform: translateY(-1px);
 }
 #${LAUNCHER_CONTAINER_ID} .${LAUNCHER_BUTTON_CLASS}:active {
@@ -261,6 +248,7 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
   let iframeLoadHandler: (() => void) | null = null;
   let iframeErrorHandler: (() => void) | null = null;
   let messageHandler: ((event: MessageEvent<unknown>) => void) | null = null;
+  let keydownHandler: ((event: KeyboardEvent) => void) | null = null;
   let dragStartHandler: ((event: PointerEvent) => void) | null = null;
   let dragMoveHandler: ((event: PointerEvent) => void) | null = null;
   let dragEndHandler: ((event: PointerEvent) => void) | null = null;
@@ -269,6 +257,20 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
   let iframeOrigin: string | null = null;
   let dragState: PanelDragState | null = null;
   let panelPosition: Point | null = null;
+  let resolvedLocale: ResolvedWidgetLocale = 'en';
+  let launcherClosedLabel = getWidgetTranslations('en').openChat;
+
+  function applyUiConfiguration(locale: ResolvedWidgetLocale, launcherLabel?: string): void {
+    resolvedLocale = locale;
+    const translations = getWidgetTranslations(locale);
+    launcherClosedLabel = launcherLabel?.trim() || translations.openChat;
+    panelElement?.setAttribute('aria-label', translations.panelLabel);
+    iframeElement?.setAttribute('title', translations.iframeTitle);
+    closeButton?.setAttribute('aria-label', translations.closeChat);
+    if (launcherButton) {
+      launcherButton.setAttribute('aria-label', isOpen ? translations.hideChat : launcherClosedLabel);
+    }
+  }
 
   function finishDrag(pointerId = dragState?.pointerId): void {
     if (dragHandleElement && pointerId !== undefined && dragHandleElement.hasPointerCapture(pointerId)) {
@@ -313,6 +315,7 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
   }
 
   function applyVisibility(open: boolean): void {
+    const wasOpen = isOpen;
     isOpen = open;
 
     if (!open) {
@@ -329,9 +332,9 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
     }
 
     if (launcherButton) {
-      launcherButton.textContent = open ? LAUNCHER_OPEN_LABEL : LAUNCHER_LABEL;
       launcherButton.setAttribute('aria-expanded', String(open));
-      launcherButton.setAttribute('aria-label', open ? LAUNCHER_OPEN_LABEL : LAUNCHER_LABEL);
+      launcherButton.setAttribute('aria-label', open ? getWidgetTranslations(resolvedLocale).hideChat : launcherClosedLabel);
+      if (wasOpen && !open) launcherButton.focus({ preventScroll: true });
     }
   }
 
@@ -360,6 +363,11 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
       hostWindow.removeEventListener('message', messageHandler);
     }
     messageHandler = null;
+
+    if (hostWindow && keydownHandler) {
+      hostWindow.removeEventListener('keydown', keydownHandler);
+    }
+    keydownHandler = null;
 
     if (launcherButton && launcherClickHandler) {
       launcherButton.removeEventListener('click', launcherClickHandler);
@@ -422,6 +430,8 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
       hostDoc = doc;
       hostWindow = doc.defaultView;
       settled = false;
+      resolvedLocale = 'en';
+      launcherClosedLabel = getWidgetTranslations('en').openChat;
 
       // Foreign ID collision: fail closed rather than hanging
       if (!doc.head || !doc.body || !hostWindow) {
@@ -452,7 +462,7 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
       panelElement.className = PANEL_CLASS;
       panelElement.hidden = true;
       panelElement.setAttribute('role', 'dialog');
-      panelElement.setAttribute('aria-label', PANEL_LABEL);
+      panelElement.setAttribute('aria-label', getWidgetTranslations('en').panelLabel);
 
       dragHandleElement = doc.createElement('div');
       dragHandleElement.className = PANEL_DRAG_HANDLE_CLASS;
@@ -464,13 +474,13 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
       const expectedOrigin = new URL(iframeUrl).origin;
       iframeOrigin = expectedOrigin;
       iframeElement.setAttribute('src', iframeUrl);
-      iframeElement.setAttribute('title', IFRAME_TITLE);
+      iframeElement.setAttribute('title', getWidgetTranslations('en').iframeTitle);
 
       closeButton = doc.createElement('button');
       closeButton.className = PANEL_CLOSE_BUTTON_CLASS;
-      closeButton.textContent = 'Close';
+      closeButton.textContent = getWidgetTranslations('en').closeChat;
       closeButton.setAttribute('type', 'button');
-      closeButton.setAttribute('aria-label', CLOSE_LABEL);
+      closeButton.setAttribute('aria-label', getWidgetTranslations('en').closeChat);
 
       panelElement.appendChild(dragHandleElement);
       panelElement.appendChild(closeButton);
@@ -480,9 +490,9 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
       if (showLauncher) {
         launcherButton = doc.createElement('button');
         launcherButton.className = LAUNCHER_BUTTON_CLASS;
-        launcherButton.textContent = LAUNCHER_LABEL;
+        launcherButton.innerHTML = SPARKLE_SVG;
         launcherButton.setAttribute('type', 'button');
-        launcherButton.setAttribute('aria-label', LAUNCHER_LABEL);
+        launcherButton.setAttribute('aria-label', launcherClosedLabel);
         launcherButton.setAttribute('aria-controls', PANEL_ID);
         ownedContainerElement.appendChild(launcherButton);
 
@@ -498,6 +508,12 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
       };
 
       closeButton.addEventListener('click', closeClickHandler);
+
+      keydownHandler = (event) => {
+        if (!isOpen || event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+        callbacks.onVisibilityIntent(false);
+      };
+      hostWindow.addEventListener('keydown', keydownHandler);
 
       resizeHandler = null;
       dragStartHandler = (event) => {
@@ -573,6 +589,10 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
         if (settled) {
           if (isPandaChatWidgetAuthResult(event.data)) {
             callbacks.onAuthState(event.data.auth, event.data.errorCode);
+          } else if (isPandaChatWidgetCloseRequest(event.data)) {
+            if (isOpen) callbacks.onVisibilityIntent(false);
+          } else if (isPandaChatWidgetUiConfig(event.data)) {
+            applyUiConfiguration(event.data.locale, event.data.launcherLabel);
           }
           return;
         }

@@ -8,6 +8,8 @@ import {
   type RefObject,
 } from 'react';
 import Markdown, { type Components } from 'react-markdown';
+import { PANDA_SPARKLE_PATHS, PANDA_SPARKLE_VIEW_BOX } from '@panda-chat-widget/shared/widget-brand';
+import type { WidgetTranslations } from '@panda-chat-widget/shared/widget-locale';
 import type { WidgetConversationMessage } from './widget-chat';
 
 const markdownComponents: Components = {
@@ -43,15 +45,14 @@ export function WidgetStateMessage({ tone, title, body, role = 'status', action 
   );
 }
 
-export function WidgetHeader({ assistantName }: { assistantName: string }) {
+export function WidgetHeader({ assistantName, avatarUrl }: { assistantName: string; avatarUrl: string | null }) {
   return (
     <header className="widget-header">
       <span className="widget-header__avatar" aria-hidden="true">
-        <SparklesIcon />
+        {avatarUrl ? <img src={avatarUrl} alt="" /> : <SparklesIcon />}
       </span>
       <div className="widget-header__copy">
         <strong>{assistantName}</strong>
-        <span><i aria-hidden="true" /> Ready to help</span>
       </div>
     </header>
   );
@@ -75,16 +76,18 @@ export function WidgetMessageList({
   assistantName,
   messages,
   showTyping = false,
+  translations,
 }: {
   assistantName: string;
   messages: WidgetConversationMessage[];
   showTyping?: boolean;
+  translations: Readonly<WidgetTranslations>;
 }) {
   return (
     <ol className="widget-chat__message-list">
       {messages.map((message) => (
         <li key={message.id} className="widget-chat__message" data-sender={message.sender}>
-          <span className="sr-only">{message.sender === 'visitor' ? 'You' : assistantName}: </span>
+          <span className="sr-only">{message.sender === 'visitor' ? translations.you : assistantName}: </span>
           <div className="widget-chat__message-content">
             <Markdown components={markdownComponents} skipHtml>{message.body}</Markdown>
           </div>
@@ -92,14 +95,20 @@ export function WidgetMessageList({
       ))}
       {showTyping ? (
         <li className="widget-chat__typing-item">
-          <WidgetTypingIndicator assistantName={assistantName} />
+          <WidgetTypingIndicator assistantName={assistantName} translations={translations} />
         </li>
       ) : null}
     </ol>
   );
 }
 
-export function WidgetTypingIndicator({ assistantName }: { assistantName: string }) {
+export function WidgetTypingIndicator({
+  assistantName,
+  translations,
+}: {
+  assistantName: string;
+  translations: Readonly<WidgetTranslations>;
+}) {
   const [frameIndex, setFrameIndex] = useState(() => (
     typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
       ? TYPING_BLOOM_REDUCED_MOTION_FRAME_INDEX
@@ -119,8 +128,8 @@ export function WidgetTypingIndicator({ assistantName }: { assistantName: string
   }, []);
 
   return (
-    <div className="widget-chat__typing" role="status" aria-label={`${assistantName} is typing`}>
-      <span className="sr-only">{assistantName} is typing…</span>
+    <div className="widget-chat__typing" role="status" aria-label={`${assistantName} ${translations.isTyping}`}>
+      <span className="sr-only">{assistantName} {translations.isTyping}…</span>
       <span className="widget-chat__typing-bloom" aria-hidden="true">{TYPING_BLOOM_FRAMES[frameIndex]}</span>
     </div>
   );
@@ -132,6 +141,7 @@ type WidgetComposerProps = {
   isSending: boolean;
   sendStatus: 'idle' | 'sending' | 'error';
   textareaRef: RefObject<HTMLTextAreaElement | null>;
+  translations: Readonly<WidgetTranslations>;
   onChange: ChangeEventHandler<HTMLTextAreaElement>;
   onKeyDown: KeyboardEventHandler<HTMLTextAreaElement>;
   onSubmit: FormEventHandler<HTMLFormElement>;
@@ -146,17 +156,18 @@ export function WidgetComposer({
   onSubmit,
   sendStatus,
   textareaRef,
+  translations,
 }: WidgetComposerProps) {
   const visibleStatus = sendStatus === 'sending'
-    ? 'Sending…'
+    ? translations.sending
     : sendStatus === 'error'
-      ? 'Couldn’t send. Try again.'
+      ? translations.sendFailed
       : '';
 
   return (
     <form className="widget-chat__composer" onSubmit={onSubmit} data-send-status={sendStatus} aria-busy={isSending}>
       <div className="widget-chat__composer-control">
-        <label className="sr-only" htmlFor="widget-chat-message-input">Message</label>
+        <label className="sr-only" htmlFor="widget-chat-message-input">{translations.messageLabel}</label>
         <textarea
           ref={textareaRef}
           id="widget-chat-message-input"
@@ -164,7 +175,7 @@ export function WidgetComposer({
           value={draftMessage}
           onChange={onChange}
           onKeyDown={onKeyDown}
-          placeholder="Ask, search, or chat…"
+          placeholder={translations.composerPlaceholder}
           autoComplete="off"
           enterKeyHint="send"
           aria-describedby="widget-chat-composer-hint widget-chat-composer-status"
@@ -174,21 +185,20 @@ export function WidgetComposer({
           <p id="widget-chat-composer-status" className="widget-chat__composer-status" role={sendStatus === 'error' ? 'alert' : 'status'}>
             {visibleStatus}
           </p>
-          <button type="submit" disabled={!canSend} aria-label={isSending ? 'Sending message' : 'Send message'}>
+          <button type="submit" disabled={!canSend} aria-label={isSending ? translations.sendingMessage : translations.sendMessage}>
             {isSending ? <SpinnerIcon /> : <ArrowUpIcon />}
           </button>
         </div>
       </div>
-      <span id="widget-chat-composer-hint" className="sr-only">Press Enter to send. Shift+Enter for a new line.</span>
+      <span id="widget-chat-composer-hint" className="sr-only">{translations.composerHint}</span>
     </form>
   );
 }
 
-function SparklesIcon() {
+export function SparklesIcon() {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="m12 3-1.2 3.3a5 5 0 0 1-3 3L4.5 10.5l3.3 1.2a5 5 0 0 1 3 3L12 18l1.2-3.3a5 5 0 0 1 3-3l3.3-1.2-3.3-1.2a5 5 0 0 1-3-3L12 3Z" />
-      <path d="m5 3-.4 1.1a2 2 0 0 1-1.2 1.2L2.3 5.7l1.1.4a2 2 0 0 1 1.2 1.2L5 8.4l.4-1.1a2 2 0 0 1 1.2-1.2l1.1-.4-1.1-.4a2 2 0 0 1-1.2-1.2L5 3Z" />
+    <svg viewBox={PANDA_SPARKLE_VIEW_BOX} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {PANDA_SPARKLE_PATHS.map((path) => <path key={path} d={path} />)}
     </svg>
   );
 }

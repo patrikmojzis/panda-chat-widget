@@ -8,6 +8,8 @@ const indexHtml = await readFile(new URL('../index.html', import.meta.url), 'utf
 const mainSource = await readFile(new URL('../src/main.tsx', import.meta.url), 'utf8');
 const appSource = await readFile(new URL('../src/App.tsx', import.meta.url), 'utf8');
 const widgetSettingsSource = await readFile(new URL('../src/widget-settings.tsx', import.meta.url), 'utf8');
+const widgetDesignSource = await readFile(new URL('../src/widget-design-editor.tsx', import.meta.url), 'utf8');
+const assistantAvatarSource = await readFile(new URL('../src/assistant-avatar.ts', import.meta.url), 'utf8');
 const presentationSource = await readFile(new URL('../src/console-presentation.tsx', import.meta.url), 'utf8');
 const indexCss = await readFile(new URL('../src/index.css', import.meta.url), 'utf8');
 const viteConfigSource = await readFile(new URL('../vite.config.ts', import.meta.url), 'utf8');
@@ -89,17 +91,50 @@ test('console Vite scripts, HTML entry, React root', () => {
 
 
 test('SalesPanda UI patterns stay local and are wired into existing journeys', () => {
-  const allSources = [appSource, mainSource, widgetSettingsSource].join('\n');
+  const allSources = [appSource, mainSource, widgetSettingsSource, widgetDesignSource].join('\n');
   assert.doesNotMatch(allSources, /\/tmp\/salespanda-fe/);
   assert.match(appSource, /<Table aria-label="Workspace sites"/);
   assert.match(appSource, /<Badge variant=\{site\.enabled/);
   assert.match(mainSource, /<Toaster \/>/);
   assert.match(widgetSettingsSource, /<FieldGroup/);
-  assert.match(widgetSettingsSource, /<Select value=\{form\.colorMode\}/);
-  assert.match(widgetSettingsSource, /<Textarea id="widget-settings-subtitle"/);
+  assert.match(widgetDesignSource, /<Select value=\{draft\.colorMode\}/);
+  assert.match(widgetDesignSource, /<Textarea id="widget-settings-subtitle"/);
   assert.match(widgetSettingsSource, /<Tabs className="min-w-0" defaultValue="copy">/);
   assert.match(widgetSettingsSource, /<Dialog open=\{domainPendingDeleteId === domain\.id\}/);
   assert.match(widgetSettingsSource, /toast\.success\('Widget settings saved'\)/);
+});
+
+test('Design editor owns avatar, locale, dirty/reset/save, and exact-origin live preview UX', () => {
+  assert.match(widgetSettingsSource, /<WidgetDesignEditor/);
+  assert.match(widgetDesignSource, /title="General"/);
+  assert.match(widgetDesignSource, /title="Assistant branding"/);
+  assert.match(widgetDesignSource, /title="Language"/);
+  assert.match(widgetDesignSource, /title="Appearance"/);
+  assert.match(widgetDesignSource, /title="Welcome message"/);
+  assert.match(widgetDesignSource, /Save changes/);
+  assert.match(widgetDesignSource, /onReset/);
+  assert.match(widgetDesignSource, /Unsaved changes/);
+  assert.match(widgetDesignSource, /Auto affects built-in chrome only/);
+  assert.match(widgetDesignSource, /Launcher accessibility label/);
+  assert.match(widgetDesignSource, /postMessage\([\s\S]*previewOrigin\)/);
+  assert.match(widgetDesignSource, /event\.source !== iframeRef\.current\?\.contentWindow/);
+  assert.match(widgetDesignSource, /event\.origin !== previewOrigin/);
+  assert.match(widgetDesignSource, /DESIGN_PREVIEW_READY_MESSAGE/);
+  assert.match(widgetDesignSource, /xl:grid-cols-\[minmax\(0,1fr\)_minmax\(360px,460px\)\]/);
+  assert.match(widgetDesignSource, /xl:sticky xl:top-6/);
+  assert.match(widgetDesignSource, /avatarUpdate !== undefined/);
+  assert.match(widgetDesignSource, /avatarUpdate: null/);
+});
+
+test('avatar normalization center-crops accepted images and enforces both size limits', () => {
+  assert.match(assistantAvatarSource, /5 \* 1024 \* 1024/);
+  assert.match(assistantAvatarSource, /320 \* 1024/);
+  assert.match(assistantAvatarSource, /new Set\(\['image\/png', 'image\/jpeg', 'image\/webp'\]\)/);
+  assert.match(assistantAvatarSource, /Math\.min\(image\.width, image\.height\)/);
+  assert.match(assistantAvatarSource, /\(image\.width - cropSize\) \/ 2/);
+  assert.match(assistantAvatarSource, /ASSISTANT_AVATAR_DIMENSION/);
+  assert.match(assistantAvatarSource, /canvas\.toBlob/);
+  assert.match(assistantAvatarSource, /'image\/png'/);
 });
 
 test('old styles.css is deleted', async () => {

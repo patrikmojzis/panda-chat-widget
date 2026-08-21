@@ -1,11 +1,14 @@
 import {
   createPandaChatWidgetAuthResult,
+  createPandaChatWidgetCloseRequest,
   createPandaChatWidgetShellReady,
+  createPandaChatWidgetUiConfig,
   isPandaChatWidgetHandshake,
   isPandaChatWidgetProtocolMessage,
   isPandaChatWidgetSignIn,
   isPandaChatWidgetSignOut,
 } from '@panda-chat-widget/shared/widget-protocol';
+import type { ResolvedWidgetLocale } from '@panda-chat-widget/shared/widget-locale';
 
 export type WidgetShellAuthSnapshot = {
   auth: 'anonymous' | 'signing-in' | 'authenticated' | 'expired' | 'error';
@@ -17,6 +20,8 @@ export type WidgetShellHandshake = {
   markShellReady(): void;
   getSnapshot(): WidgetShellAuthSnapshot;
   subscribe(listener: () => void): () => void;
+  requestClose(): void;
+  publishUiConfig(locale: ResolvedWidgetLocale, launcherLabel: string): void;
   close(): void;
 };
 
@@ -43,6 +48,11 @@ export function installWidgetShellHandshake(
 
   const post = (event: MessageEvent<unknown>, value: unknown) => {
     event.source?.postMessage(value, { targetOrigin: event.origin });
+  };
+
+  const postToParent = (value: unknown) => {
+    if (!snapshot.embedOrigin) return;
+    targetWindow.parent.postMessage(value, { targetOrigin: snapshot.embedOrigin });
   };
 
   const respond = (event: MessageEvent<unknown>) => {
@@ -108,6 +118,12 @@ export function installWidgetShellHandshake(
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
+    },
+    requestClose() {
+      if (!closed) postToParent(createPandaChatWidgetCloseRequest());
+    },
+    publishUiConfig(locale, launcherLabel) {
+      if (!closed) postToParent(createPandaChatWidgetUiConfig(locale, launcherLabel));
     },
     close() {
       if (closed) return;

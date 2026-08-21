@@ -23,6 +23,7 @@ import { createSafeLoggerOptions, safeErrorForLog } from './server-logging.ts';
 import { registerVisitorMessageRoutes } from './visitor-message.ts';
 import { registerVisitorSessionRoutes } from './visitor-session.ts';
 import { registerWidgetBootstrapRoutes } from './widget-bootstrap.ts';
+import { registerWidgetAvatarRoutes } from './widget-avatar.ts';
 import { registerWidgetIdentityRoutes } from './widget-identity-routes.ts';
 
 export type BuildAppOptions = FastifyServerOptions & {
@@ -83,6 +84,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
         : { database, distPath: consoleOptions.distPath },
     );
     registerWidgetBootstrapRoutes(app, { database });
+    registerWidgetAvatarRoutes(app, { database });
     registerWidgetIdentityRoutes(app, { database, crypto: pandaGateway?.crypto ?? null });
     registerVisitorSessionRoutes(app, { database, publicWriteRateLimit, identityCrypto: pandaGateway?.crypto ?? null });
     registerConversationRoutes(app, { database, publicWriteRateLimit, identityCrypto: pandaGateway?.crypto ?? null });
