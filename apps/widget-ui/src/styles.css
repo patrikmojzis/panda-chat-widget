@@ -488,10 +488,12 @@ button {
 
 .widget-chat__typing-bloom {
   display: inline-block;
+  min-width: 1ch;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 20px;
+  font-size: 18px;
   line-height: 1;
-  animation: widget-typing-bloom 960ms ease-in-out infinite;
+  opacity: 0.9;
+  text-align: center;
 }
 
 .widget-chat__jump-to-latest {
@@ -648,19 +650,6 @@ button {
   }
 }
 
-@keyframes widget-typing-bloom {
-  0%,
-  100% {
-    opacity: 0.3;
-    transform: scale(0.72) rotate(-12deg);
-  }
-
-  50% {
-    opacity: 1;
-    transform: scale(1) rotate(12deg);
-  }
-}
-
 @media (max-width: 359px), (max-height: 420px) {
   .widget-header {
     min-height: 56px;
@@ -731,8 +720,7 @@ button {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .widget-chat__message,
-  .widget-chat__typing-bloom {
+  .widget-chat__message {
     animation: none;
   }
 

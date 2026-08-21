@@ -1,9 +1,11 @@
-import type {
-  ChangeEventHandler,
-  FormEventHandler,
-  KeyboardEventHandler,
-  ReactNode,
-  RefObject,
+import {
+  useEffect,
+  useState,
+  type ChangeEventHandler,
+  type FormEventHandler,
+  type KeyboardEventHandler,
+  type ReactNode,
+  type RefObject,
 } from 'react';
 import Markdown, { type Components } from 'react-markdown';
 import type { WidgetConversationMessage } from './widget-chat';
@@ -21,6 +23,10 @@ type WidgetStateMessageProps = {
   role?: 'status' | 'alert';
   action?: ReactNode;
 };
+
+const TYPING_BLOOM_FRAMES = ['·', '•', '✦', '✶', '✹', '✺', '✹', '✶', '✦', '•'] as const;
+const TYPING_BLOOM_INTERVAL_MS = 120;
+const TYPING_BLOOM_REDUCED_MOTION_FRAME_INDEX = 2;
 
 export function WidgetStateMessage({ tone, title, body, role = 'status', action }: WidgetStateMessageProps) {
   return (
@@ -94,10 +100,28 @@ export function WidgetMessageList({
 }
 
 export function WidgetTypingIndicator({ assistantName }: { assistantName: string }) {
+  const [frameIndex, setFrameIndex] = useState(() => (
+    typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+      ? TYPING_BLOOM_REDUCED_MOTION_FRAME_INDEX
+      : 0
+  ));
+
+  useEffect(() => {
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      return;
+    }
+
+    const intervalId = window.setInterval(() => {
+      setFrameIndex((currentFrame) => (currentFrame + 1) % TYPING_BLOOM_FRAMES.length);
+    }, TYPING_BLOOM_INTERVAL_MS);
+
+    return () => window.clearInterval(intervalId);
+  }, []);
+
   return (
     <div className="widget-chat__typing" role="status" aria-label={`${assistantName} is typing`}>
       <span className="sr-only">{assistantName} is typing…</span>
-      <span className="widget-chat__typing-bloom" aria-hidden="true">✦</span>
+      <span className="widget-chat__typing-bloom" aria-hidden="true">{TYPING_BLOOM_FRAMES[frameIndex]}</span>
     </div>
   );
 }

@@ -286,7 +286,7 @@ test('chat presentation follows the SalesPanda message and composer hierarchy', 
   assert.doesNotMatch(`${appSource}\n${viewSource}\n${stylesSource}`, /dangerouslySetInnerHTML|innerHTML|insertAdjacentHTML|cssText|url\(/);
 });
 
-test('agent reply pending state drives an accessible SalesPanda-style typing bloom', () => {
+test('agent reply pending state drives the accessible SalesPanda typing bloom', () => {
   const { isWidgetAgentReplyPending } = loadModule(compiledChatModule);
 
   assert.equal(isWidgetAgentReplyPending([]), false);
@@ -306,8 +306,15 @@ test('agent reply pending state drives an accessible SalesPanda-style typing blo
   assert.match(appSource, /const isAgentReplyPending = isWidgetAgentReplyPending\(chatState\.messageState\.messages\);/);
   assert.match(viewSource, /showTyping \? \([\s\S]*<WidgetTypingIndicator assistantName=\{assistantName\} \/>[\s\S]*\) : null/);
   assert.match(viewSource, /role="status" aria-label=\{`\$\{assistantName\} is typing`\}/);
-  assert.match(stylesSource, /\.widget-chat__typing-bloom \{[\s\S]*animation: widget-typing-bloom/);
-  assert.match(stylesSource, /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*\.widget-chat__typing-bloom \{[\s\S]*animation: none;/);
+  assert.match(viewSource, /const TYPING_BLOOM_FRAMES = \['·', '•', '✦', '✶', '✹', '✺', '✹', '✶', '✦', '•'\] as const;/);
+  assert.match(viewSource, /const TYPING_BLOOM_INTERVAL_MS = 120;/);
+  assert.match(viewSource, /const TYPING_BLOOM_REDUCED_MOTION_FRAME_INDEX = 2;/);
+  assert.match(viewSource, /typeof window !== 'undefined'[\s\S]*\? TYPING_BLOOM_REDUCED_MOTION_FRAME_INDEX[\s\S]*: 0/);
+  assert.match(viewSource, /window\.matchMedia\?\.\('\(prefers-reduced-motion: reduce\)'\)\.matches/);
+  assert.match(viewSource, /setFrameIndex\(\(currentFrame\) => \(currentFrame \+ 1\) % TYPING_BLOOM_FRAMES\.length\)/);
+  assert.match(viewSource, /return \(\) => window\.clearInterval\(intervalId\);/);
+  assert.match(viewSource, /\{TYPING_BLOOM_FRAMES\[frameIndex\]\}/);
+  assert.match(stylesSource, /\.widget-chat__typing-bloom \{[\s\S]*font-size: 18px;[\s\S]*opacity: 0\.9;/);
   assert.doesNotMatch(`${appSource}\n${viewSource}`, /SpeechToText|voice input|ContextSearch|ChatContexts/);
 });
 
