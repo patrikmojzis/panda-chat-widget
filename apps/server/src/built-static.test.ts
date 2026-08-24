@@ -32,6 +32,7 @@ async function createBuiltAssetsFixture(): Promise<{
   await writeFile(path.join(widgetDistPath, 'assets', 'widget.js'), 'console.log("built widget");');
   await writeFile(path.join(widgetDistPath, 'assets', 'widget.css'), 'body { color: black; }');
   await writeFile(path.join(widgetDistPath, 'assets', 'mark.svg'), '<svg></svg>');
+  await writeFile(path.join(widgetDistPath, 'assets', 'notification.wav'), 'RIFF');
 
   return { loaderDistPath, referenceDistPath, rootPath, widgetDistPath };
 }
@@ -45,6 +46,7 @@ test('built Fastify serves widget, loader, and reference artifacts with their MI
     const javascript = await app.inject({ method: 'GET', url: '/assets/widget.js' });
     const stylesheet = await app.inject({ method: 'GET', url: '/assets/widget.css' });
     const svg = await app.inject({ method: 'GET', url: '/assets/mark.svg' });
+    const sound = await app.inject({ method: 'GET', url: '/assets/notification.wav' });
     const loader = await app.inject({ method: 'GET', url: '/vendor/panda-chat-widget-loader.js' });
     const referenceRedirect = await app.inject({ method: 'GET', url: '/reference' });
     const reference = await app.inject({ method: 'GET', url: '/reference/' });
@@ -63,6 +65,8 @@ test('built Fastify serves widget, loader, and reference artifacts with their MI
     assert.match(stylesheet.headers['content-type'] ?? '', /^text\/css/);
     assert.equal(svg.statusCode, 200);
     assert.match(svg.headers['content-type'] ?? '', /^image\/svg\+xml/);
+    assert.equal(sound.statusCode, 200);
+    assert.match(sound.headers['content-type'] ?? '', /^audio\/wav/);
     assert.equal(loader.statusCode, 200);
     assert.match(loader.headers['content-type'] ?? '', /^text\/javascript/);
     assert.match(loader.body, /built loader/);

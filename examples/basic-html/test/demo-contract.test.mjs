@@ -75,6 +75,7 @@ test('demo server serves host page, loader, widget iframe app, and widget assets
     const loader = await fetchText(`${baseUrl}/vendor/panda-chat-widget-loader.js`);
     const widget = await fetchText(`${baseUrl}/widget.html?publicKey=demo-local-widget`);
     const asset = await fetchText(`${baseUrl}/assets/widget.js`);
+    const sound = await fetchText(`${baseUrl}/assets/notification.wav`);
 
     assert.match(hostPage.body, /Host page/);
     assert.match(loader.body, /loader artifact/);
@@ -82,6 +83,7 @@ test('demo server serves host page, loader, widget iframe app, and widget assets
     assert.match(asset.body, /widget asset/);
     assert.match(widget.contentType, /^text\/html/);
     assert.match(asset.contentType, /^text\/javascript/);
+    assert.match(sound.contentType, /^audio\/wav/);
   } finally {
     await close(server);
     await rm(rootDir, { force: true, recursive: true });
@@ -198,6 +200,7 @@ async function createDemoFixture() {
   await writeFile(path.join(rootDir, 'vendor', 'panda-chat-widget-loader.js'), 'console.log("loader artifact");');
   await writeFile(path.join(rootDir, 'widget-dist', 'index.html'), '<!doctype html><h1>Built widget UI</h1>');
   await writeFile(path.join(rootDir, 'widget-dist', 'assets', 'widget.js'), 'console.log("widget asset");');
+  await writeFile(path.join(rootDir, 'widget-dist', 'assets', 'notification.wav'), 'RIFF');
 
   return rootDir;
 }

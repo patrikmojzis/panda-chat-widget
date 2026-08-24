@@ -36,6 +36,13 @@ import type { WidgetPublicKeyState } from './widget-public-key';
 import { resolveWidgetTheme } from './widget-theme';
 import { getOrCreateWidgetVisitorKey } from './widget-visitor-identity';
 import type { WidgetShellHandshake } from './widget-shell-handshake';
+import softPebbleSoundUrl from './assets/soft-pebble.wav?url';
+import {
+  createWidgetNotificationSoundPlayer,
+  createWidgetNotificationSoundSession,
+  type WidgetAttentionState,
+  type WidgetNotificationSoundSession,
+} from './widget-notification-sound';
 
 type AppProps = {
   widgetPublicKey: WidgetPublicKeyState;
@@ -204,6 +211,7 @@ function WelcomeState({ bootstrap, bootstrapBaseHref, shellAuth, translations }:
         welcomeSubtitle={welcome.subtitle}
         identityToken={shellAuth.identityToken}
         embedOrigin={shellAuth.embedOrigin}
+        attention={shellAuth.attention}
         translations={translations}
       />
     </section>
@@ -218,10 +226,11 @@ type WidgetChatProps = {
   welcomeSubtitle: string;
   identityToken: string | null;
   embedOrigin: string | null;
+  attention: WidgetAttentionState;
   translations: Readonly<WidgetTranslations>;
 };
 
-function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeSubtitle, identityToken, embedOrigin, translations }: WidgetChatProps) {
+function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeSubtitle, identityToken, embedOrigin, attention, translations }: WidgetChatProps) {
   const [chatState, setChatState] = useState<WidgetChatState>({ status: 'loading' });
   const [initializationAttempt, setInitializationAttempt] = useState(0);
   const [draftMessage, setDraftMessage] = useState('');
@@ -253,6 +262,8 @@ function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeS
   const messageScrollRef = useRef<HTMLDivElement | null>(null);
   const visitorKeyRef = useRef<{ publicKey: string; visitorKey: string } | null>(null);
   const retryPendingRef = useRef(false);
+  const attentionRef = useRef<WidgetAttentionState>(attention);
+  const notificationSoundSessionRef = useRef<WidgetNotificationSoundSession | null>(null);
   const followsLatestRef = useRef(true);
   const previousReadyConversationRef = useRef<{ conversationId: string; latestSeq: number } | null>(null);
   const messageCorrectionAnimationFrameRef = useRef<number | null>(null);
@@ -262,6 +273,18 @@ function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeS
   latestComposerScopeRef.current = chatState.status === 'ready'
     ? { publicKey, visitorSessionId: chatState.visitorSessionId, conversationId: chatState.conversationId }
     : null;
+  attentionRef.current = attention;
+
+  useEffect(() => {
+    const player = createWidgetNotificationSoundPlayer(softPebbleSoundUrl);
+    const session = createWidgetNotificationSoundSession(player, () => attentionRef.current);
+    notificationSoundSessionRef.current = session;
+
+    return () => {
+      if (notificationSoundSessionRef.current === session) notificationSoundSessionRef.current = null;
+      session.close();
+    };
+  }, []);
 
   useEffect(() => {
     function markInteraction() {
@@ -339,6 +362,11 @@ function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeS
           return;
         }
 
+        notificationSoundSessionRef.current?.seedHistory(
+          conversationResponse.conversation.id,
+          messageState.messages,
+        );
+
         setChatState({
           status: 'ready',
           visitorSessionId: visitorSessionResponse.visitorSession.id,
@@ -356,6 +384,8 @@ function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeS
           identityToken,
           embedOrigin,
           onMessage: (message) => {
+            if (!isCurrent) return;
+            notificationSoundSessionRef.current?.handleMessage(message);
             setChatState((currentState) => mergeLiveMessage(currentState, message));
           },
         });

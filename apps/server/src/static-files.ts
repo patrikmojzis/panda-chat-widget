@@ -88,6 +88,8 @@ export function contentTypeForPath(filePath: string): string {
       return 'font/woff';
     case '.woff2':
       return 'font/woff2';
+    case '.wav':
+      return 'audio/wav';
     case '.txt':
       return 'text/plain; charset=utf-8';
     default:

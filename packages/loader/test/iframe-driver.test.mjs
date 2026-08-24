@@ -51,6 +51,7 @@ test('iframe timeout fails at exactly 10,000ms and cleans every resource', () =>
   assert.equal(document.getElementById('panda-chat-widget-launcher'), null);
   assert.equal(document.getElementById('panda-chat-widget-loader-styles'), null);
   assert.equal(document.body.countListeners() + document.head.countListeners(), 0);
+  assert.equal(document.countListeners(), 0);
   assert.equal(document.defaultView.countListeners(), 0);
 });
 
@@ -70,12 +71,19 @@ test('iframe load starts an exact-origin handshake and shell-ready settles initi
   });
   assert.deepEqual(events, ['ready']);
   assert.equal(clock.pendingCount, 0);
-  assert.equal(document.defaultView.countListeners(), 2);
+  assert.equal(iframe.getAttribute('allow'), 'autoplay');
+  assert.deepEqual(iframe.contentWindow.messages.at(-1), {
+    message: { type: 'panda-chat-widget:attention-state', protocolVersion: 2, attentive: false },
+    targetOrigin: 'https://widget.example',
+  });
+  assert.equal(document.countListeners(), 1);
+  assert.equal(document.defaultView.countListeners(), 4);
   iframe.fireError();
   clock.advance(10_000);
   assert.deepEqual(events, ['ready']);
   driver.destroy();
   assert.equal(clock.pendingCount, 0);
+  assert.equal(document.countListeners(), 0);
 });
 
 test('authenticated protocol messages remain exact-origin after readiness', () => {
@@ -113,6 +121,7 @@ test('iframe error and destroy cancel timeout without residual listeners', () =>
   assert.deepEqual(failed.events, ['error']);
   assert.equal(failed.clock.pendingCount, 0);
   assert.equal(failed.document.body.countListeners() + failed.document.head.countListeners(), 0);
+  assert.equal(failed.document.countListeners(), 0);
   assert.equal(failed.document.defaultView.countListeners(), 0);
 
   const destroyed = mountDriver();
@@ -120,7 +129,50 @@ test('iframe error and destroy cancel timeout without residual listeners', () =>
   assert.deepEqual(destroyed.events, []);
   assert.equal(destroyed.clock.pendingCount, 0);
   assert.equal(destroyed.document.body.countListeners() + destroyed.document.head.countListeners(), 0);
+  assert.equal(destroyed.document.countListeners(), 0);
   assert.equal(destroyed.document.defaultView.countListeners(), 0);
+});
+
+test('host visibility and focus publish exact-origin attention state after readiness', () => {
+  const mounted = mountDriver();
+  mounted.iframe.fireLoad();
+  mounted.document.defaultView.fireMessage({
+    source: mounted.iframe.contentWindow,
+    origin: 'https://widget.example',
+    data: { type: 'panda-chat-widget:shell-ready', protocolVersion: 2 },
+  });
+
+  const attentionMessages = () => mounted.iframe.contentWindow.messages
+    .filter(({ message }) => message.type === 'panda-chat-widget:attention-state');
+
+  assert.deepEqual(attentionMessages().map(({ message }) => message.attentive), [false]);
+  mounted.driver.setVisibility(true);
+  assert.deepEqual(attentionMessages().map(({ message }) => message.attentive), [false, true]);
+
+  mounted.document.focused = false;
+  mounted.document.defaultView.fire('blur');
+  mounted.document.focused = true;
+  mounted.document.defaultView.fire('focus');
+  mounted.document.visibilityState = 'hidden';
+  mounted.document.fire('visibilitychange');
+  mounted.document.visibilityState = 'visible';
+  mounted.document.fire('visibilitychange');
+  mounted.driver.setVisibility(false);
+
+  assert.deepEqual(attentionMessages().map(({ message }) => message.attentive), [
+    false,
+    true,
+    false,
+    true,
+    false,
+    true,
+    false,
+  ]);
+  assert.equal(attentionMessages().every(({ targetOrigin }) => targetOrigin === 'https://widget.example'), true);
+
+  mounted.driver.destroy();
+  assert.equal(mounted.document.countListeners(), 0);
+  assert.equal(mounted.document.defaultView.countListeners(), 0);
 });
 
 test('handshake ignores unrelated windows and fails closed for iframe origin or protocol mismatch', () => {

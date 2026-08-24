@@ -3,6 +3,7 @@ import {
   createPandaChatWidgetCloseRequest,
   createPandaChatWidgetShellReady,
   createPandaChatWidgetUiConfig,
+  isPandaChatWidgetAttentionState,
   isPandaChatWidgetHandshake,
   isPandaChatWidgetProtocolMessage,
   isPandaChatWidgetSignIn,
@@ -14,6 +15,7 @@ export type WidgetShellAuthSnapshot = {
   auth: 'anonymous' | 'signing-in' | 'authenticated' | 'expired' | 'error';
   identityToken: string | null;
   embedOrigin: string | null;
+  attention: 'unknown' | 'attentive' | 'unseen';
 };
 
 export type WidgetShellHandshake = {
@@ -38,6 +40,7 @@ export function installWidgetShellHandshake(
     auth: 'anonymous',
     identityToken: null,
     embedOrigin: null,
+    attention: 'unknown',
   });
   const listeners = new Set<() => void>();
 
@@ -64,7 +67,7 @@ export function installWidgetShellHandshake(
 
     if (isPandaChatWidgetSignOut(event.data)) {
       authGeneration += 1;
-      publish({ auth: 'anonymous', identityToken: null, embedOrigin: event.origin });
+      publish({ ...snapshot, auth: 'anonymous', identityToken: null, embedOrigin: event.origin });
       post(event, createPandaChatWidgetAuthResult('anonymous'));
       return;
     }
@@ -73,19 +76,28 @@ export function installWidgetShellHandshake(
       const token = event.data.token;
       const generation = authGeneration + 1;
       authGeneration = generation;
-      publish({ auth: 'signing-in', identityToken: null, embedOrigin: event.origin });
+      publish({ ...snapshot, auth: 'signing-in', identityToken: null, embedOrigin: event.origin });
       void verifyIdentity(publicKey, token, baseHref, event.origin).then((result) => {
         if (closed || generation !== authGeneration) return;
         if (result === 'authenticated') {
-          publish({ auth: 'authenticated', identityToken: token, embedOrigin: event.origin });
+          publish({ ...snapshot, auth: 'authenticated', identityToken: token, embedOrigin: event.origin });
           post(event, createPandaChatWidgetAuthResult('authenticated'));
         } else if (result === 'expired') {
-          publish({ auth: 'expired', identityToken: null, embedOrigin: event.origin });
+          publish({ ...snapshot, auth: 'expired', identityToken: null, embedOrigin: event.origin });
           post(event, createPandaChatWidgetAuthResult('expired', 'AUTH_EXPIRED'));
         } else {
-          publish({ auth: 'error', identityToken: null, embedOrigin: event.origin });
+          publish({ ...snapshot, auth: 'error', identityToken: null, embedOrigin: event.origin });
           post(event, createPandaChatWidgetAuthResult('error', 'AUTH_REJECTED'));
         }
+      });
+      return;
+    }
+
+    if (isPandaChatWidgetAttentionState(event.data)) {
+      if (!snapshot.embedOrigin || snapshot.embedOrigin !== event.origin) return;
+      publish({
+        ...snapshot,
+        attention: event.data.attentive ? 'attentive' : 'unseen',
       });
       return;
     }

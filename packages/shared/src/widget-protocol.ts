@@ -7,6 +7,7 @@ export const PANDA_CHAT_WIDGET_SIGN_OUT = 'panda-chat-widget:sign-out' as const;
 export const PANDA_CHAT_WIDGET_AUTH_RESULT = 'panda-chat-widget:auth-result' as const;
 export const PANDA_CHAT_WIDGET_CLOSE_REQUEST = 'panda-chat-widget:close-request' as const;
 export const PANDA_CHAT_WIDGET_UI_CONFIG = 'panda-chat-widget:ui-config' as const;
+export const PANDA_CHAT_WIDGET_ATTENTION_STATE = 'panda-chat-widget:attention-state' as const;
 
 import { isResolvedWidgetLocale, type ResolvedWidgetLocale } from './widget-locale.js';
 
@@ -50,6 +51,12 @@ export type PandaChatWidgetUiConfig = {
   protocolVersion: typeof PANDA_CHAT_WIDGET_PROTOCOL_VERSION;
   locale: ResolvedWidgetLocale;
   launcherLabel: string;
+};
+
+export type PandaChatWidgetAttentionState = {
+  type: typeof PANDA_CHAT_WIDGET_ATTENTION_STATE;
+  protocolVersion: typeof PANDA_CHAT_WIDGET_PROTOCOL_VERSION;
+  attentive: boolean;
 };
 
 export function createPandaChatWidgetHandshake(): PandaChatWidgetHandshake {
@@ -102,6 +109,14 @@ export function createPandaChatWidgetUiConfig(
   };
 }
 
+export function createPandaChatWidgetAttentionState(attentive: boolean): PandaChatWidgetAttentionState {
+  return {
+    type: PANDA_CHAT_WIDGET_ATTENTION_STATE,
+    protocolVersion: PANDA_CHAT_WIDGET_PROTOCOL_VERSION,
+    attentive,
+  };
+}
+
 export function isPandaChatWidgetHandshake(value: unknown): value is PandaChatWidgetHandshake {
   return isProtocolMessage(value, PANDA_CHAT_WIDGET_HANDSHAKE);
 }
@@ -138,6 +153,12 @@ export function isPandaChatWidgetUiConfig(value: unknown): value is PandaChatWid
     && value.launcherLabel.length <= 100;
 }
 
+export function isPandaChatWidgetAttentionState(value: unknown): value is PandaChatWidgetAttentionState {
+  return isProtocolMessage(value, PANDA_CHAT_WIDGET_ATTENTION_STATE)
+    && hasOnlyKeys(value, ['type', 'protocolVersion', 'attentive'])
+    && typeof value.attentive === 'boolean';
+}
+
 export function isPandaChatWidgetProtocolMessage(value: unknown): value is { type: string; protocolVersion: unknown } {
   if (!isRecord(value)) {
     return false;
@@ -149,7 +170,8 @@ export function isPandaChatWidgetProtocolMessage(value: unknown): value is { typ
     value.type === PANDA_CHAT_WIDGET_SIGN_OUT ||
     value.type === PANDA_CHAT_WIDGET_AUTH_RESULT ||
     value.type === PANDA_CHAT_WIDGET_CLOSE_REQUEST ||
-    value.type === PANDA_CHAT_WIDGET_UI_CONFIG;
+    value.type === PANDA_CHAT_WIDGET_UI_CONFIG ||
+    value.type === PANDA_CHAT_WIDGET_ATTENTION_STATE;
 }
 
 function isProtocolMessage(
@@ -165,4 +187,9 @@ function isProtocolMessage(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function hasOnlyKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
+  const allowedKeys = new Set(keys);
+  return Object.keys(value).every((key) => allowedKeys.has(key));
 }

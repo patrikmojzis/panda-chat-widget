@@ -154,8 +154,25 @@ export function createFakeDocument(origin = 'https://host.example', attributes =
     defaultView,
     location: { origin },
     currentScript: createScript(attributes),
+    visibilityState: 'visible',
+    focused: true,
+    _listeners: {},
     createElement(tagName) { return new FakeElement(tagName); },
     getElementById(id) { return head.getElementById(id) ?? body.getElementById(id); },
+    hasFocus() { return this.focused; },
+    addEventListener(type, handler) { (this._listeners[type] ??= []).push(handler); },
+    removeEventListener(type, handler) {
+      const listeners = this._listeners[type];
+      if (!listeners) return;
+      const index = listeners.indexOf(handler);
+      if (index >= 0) listeners.splice(index, 1);
+    },
+    fire(type, event = {}) {
+      for (const handler of [...(this._listeners[type] ?? [])]) handler(event);
+    },
+    countListeners() {
+      return Object.values(this._listeners).reduce((count, listeners) => count + listeners.length, 0);
+    },
   };
   return document;
 }

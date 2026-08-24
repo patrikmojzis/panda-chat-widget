@@ -1,6 +1,7 @@
 /** Exact-origin iframe handshake and shell-ready driver. */
 
 import {
+  createPandaChatWidgetAttentionState,
   createPandaChatWidgetHandshake,
   createPandaChatWidgetSignIn,
   createPandaChatWidgetSignOut,
@@ -253,6 +254,9 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
   let dragMoveHandler: ((event: PointerEvent) => void) | null = null;
   let dragEndHandler: ((event: PointerEvent) => void) | null = null;
   let resizeHandler: (() => void) | null = null;
+  let visibilityChangeHandler: (() => void) | null = null;
+  let focusHandler: (() => void) | null = null;
+  let blurHandler: (() => void) | null = null;
   let hostWindow: Window | null = null;
   let iframeOrigin: string | null = null;
   let dragState: PanelDragState | null = null;
@@ -336,6 +340,37 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
       launcherButton.setAttribute('aria-label', open ? getWidgetTranslations(resolvedLocale).hideChat : launcherClosedLabel);
       if (wasOpen && !open) launcherButton.focus({ preventScroll: true });
     }
+
+    publishAttentionState();
+  }
+
+  function publishAttentionState(): void {
+    if (!settled || !iframeElement?.contentWindow || !iframeOrigin || !hostDoc) return;
+    const attentive = isOpen
+      && hostDoc.visibilityState === 'visible'
+      && hostDoc.hasFocus();
+    iframeElement.contentWindow.postMessage(createPandaChatWidgetAttentionState(attentive), iframeOrigin);
+  }
+
+  function startTrackingAttention(): void {
+    if (!hostDoc || !hostWindow || visibilityChangeHandler || focusHandler || blurHandler) return;
+    visibilityChangeHandler = publishAttentionState;
+    focusHandler = publishAttentionState;
+    blurHandler = publishAttentionState;
+    hostDoc.addEventListener('visibilitychange', visibilityChangeHandler);
+    hostWindow.addEventListener('focus', focusHandler);
+    hostWindow.addEventListener('blur', blurHandler);
+  }
+
+  function stopTrackingAttention(): void {
+    if (hostDoc && visibilityChangeHandler) {
+      hostDoc.removeEventListener('visibilitychange', visibilityChangeHandler);
+    }
+    if (hostWindow && focusHandler) hostWindow.removeEventListener('focus', focusHandler);
+    if (hostWindow && blurHandler) hostWindow.removeEventListener('blur', blurHandler);
+    visibilityChangeHandler = null;
+    focusHandler = null;
+    blurHandler = null;
   }
 
   function cleanupReadiness(): void {
@@ -358,6 +393,7 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
 
   function cleanup(): void {
     cleanupReadiness();
+    stopTrackingAttention();
 
     if (hostWindow && messageHandler) {
       hostWindow.removeEventListener('message', messageHandler);
@@ -475,6 +511,7 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
       iframeOrigin = expectedOrigin;
       iframeElement.setAttribute('src', iframeUrl);
       iframeElement.setAttribute('title', getWidgetTranslations('en').iframeTitle);
+      iframeElement.setAttribute('allow', 'autoplay');
 
       closeButton = doc.createElement('button');
       closeButton.className = PANEL_CLOSE_BUTTON_CLASS;
@@ -600,6 +637,8 @@ export function createIframeDriver(clock: IframeDriverClock = DEFAULT_CLOCK): Wi
         if (isPandaChatWidgetShellReady(event.data)) {
           settled = true;
           cleanupReadiness();
+          startTrackingAttention();
+          publishAttentionState();
           callbacks.onReady();
           return;
         }

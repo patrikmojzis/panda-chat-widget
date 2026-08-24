@@ -198,6 +198,8 @@ function contentTypeForPath(filePath) {
       return 'image/jpeg';
     case '.webp':
       return 'image/webp';
+    case '.wav':
+      return 'audio/wav';
     default:
       return 'application/octet-stream';
   }

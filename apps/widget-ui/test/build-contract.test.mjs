@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
@@ -18,8 +19,12 @@ const themeSource = await readFile(new URL('../src/widget-theme.ts', import.meta
 const chatSource = await readFile(new URL('../src/widget-chat.ts', import.meta.url), 'utf8');
 const handshakeSource = await readFile(new URL('../src/widget-shell-handshake.ts', import.meta.url), 'utf8');
 const widgetVisitorIdentitySource = await readFile(new URL('../src/widget-visitor-identity.ts', import.meta.url), 'utf8');
+const notificationSoundSource = await readFile(new URL('../src/widget-notification-sound.ts', import.meta.url), 'utf8');
+const notificationSoundAsset = await readFile(new URL('../src/assets/soft-pebble.wav', import.meta.url));
 const designPreviewSource = await readFile(new URL('../src/design-preview.tsx', import.meta.url), 'utf8');
 const sharedVisitorIdentity = await import('@panda-chat-widget/shared');
+const sharedWidgetProtocol = await import('@panda-chat-widget/shared/widget-protocol');
+const sharedWidgetLocale = await import('@panda-chat-widget/shared/widget-locale');
 const ownerOnlyLocalDeliveryPattern = /localDelivery|nextLocalReplyCandidate|nextLocalReplyTarget|replyTarget|targetIntentId|queuedIntentCount|lastQueuedAt|claimedIntentCount|lastClaimedAt|appliedLocalReplyCount|lastAppliedLocalReplyAt/i;
 
 function compileTypeScript(source) {
@@ -61,12 +66,22 @@ const compiledThemeModule = compileTypeScript(themeSource);
 const compiledComposerModule = compileTypeScript(composerSource);
 const compiledChatModule = compileTypeScript(chatSource);
 const compiledWidgetVisitorIdentityModule = compileTypeScript(widgetVisitorIdentitySource);
+const compiledNotificationSoundModule = compileTypeScript(notificationSoundSource);
+const compiledHandshakeModule = compileTypeScript(handshakeSource);
 
 function loadWidgetModule(compiledSource) {
   return loadModule(compiledSource, {
     require: (specifier) => {
       if (specifier === '@panda-chat-widget/shared') {
         return sharedVisitorIdentity;
+      }
+
+      if (specifier === '@panda-chat-widget/shared/widget-protocol') {
+        return sharedWidgetProtocol;
+      }
+
+      if (specifier === '@panda-chat-widget/shared/widget-locale') {
+        return sharedWidgetLocale;
       }
 
       throw new Error(`unexpected test module import: ${specifier}`);
@@ -188,6 +203,168 @@ test('widget shell installs the shared exact-origin handshake before render and 
   assert.match(handshakeSource, /isPandaChatWidgetHandshake\(event\.data\)/);
   assert.match(handshakeSource, /targetOrigin: event\.origin/);
   assert.doesNotMatch(handshakeSource, /targetOrigin:\s*['"]\*['"]/);
+});
+
+test('widget shell accepts attention state only from the handshaken parent origin', () => {
+  const { installWidgetShellHandshake } = loadWidgetModule(compiledHandshakeModule);
+  const messageListeners = new Set();
+  const parent = { messages: [], postMessage(message, options) { this.messages.push({ message, options }); } };
+  const targetWindow = {
+    parent,
+    addEventListener(type, listener) { if (type === 'message') messageListeners.add(listener); },
+    removeEventListener(type, listener) { if (type === 'message') messageListeners.delete(listener); },
+  };
+  const shell = installWidgetShellHandshake(targetWindow, 'demo-widget', 'https://widget.example/widget.html');
+  const dispatch = (event) => {
+    for (const listener of messageListeners) listener(event);
+  };
+
+  shell.markShellReady();
+  dispatch({
+    source: parent,
+    origin: 'https://host.example',
+    data: sharedWidgetProtocol.createPandaChatWidgetHandshake(),
+  });
+  assert.equal(shell.getSnapshot().attention, 'unknown');
+
+  dispatch({
+    source: {},
+    origin: 'https://host.example',
+    data: sharedWidgetProtocol.createPandaChatWidgetAttentionState(false),
+  });
+  dispatch({
+    source: parent,
+    origin: 'https://attacker.example',
+    data: sharedWidgetProtocol.createPandaChatWidgetAttentionState(false),
+  });
+  assert.equal(shell.getSnapshot().attention, 'unknown');
+
+  dispatch({
+    source: parent,
+    origin: 'https://host.example',
+    data: sharedWidgetProtocol.createPandaChatWidgetAttentionState(false),
+  });
+  assert.equal(shell.getSnapshot().attention, 'unseen');
+  dispatch({
+    source: parent,
+    origin: 'https://host.example',
+    data: sharedWidgetProtocol.createPandaChatWidgetAttentionState(true),
+  });
+  assert.equal(shell.getSnapshot().attention, 'attentive');
+
+  shell.close();
+  assert.equal(messageListeners.size, 0);
+});
+
+test('incoming message sound policy is live-only, agent-only, deduplicated, and attention-aware', () => {
+  const { shouldPlayWidgetNotificationSound } = loadModule(compiledNotificationSoundModule);
+  const message = sampleMessage({ id: 'agent-1', sender: 'agent', conversationId: 'conversation-1' });
+  const baseInput = {
+    attention: 'unseen',
+    conversationId: 'conversation-1',
+    alreadyKnown: false,
+    message,
+  };
+
+  assert.equal(shouldPlayWidgetNotificationSound(baseInput), true);
+  assert.equal(shouldPlayWidgetNotificationSound({ ...baseInput, message: { ...message, kind: 'progress' } }), true);
+  assert.equal(shouldPlayWidgetNotificationSound({ ...baseInput, attention: 'attentive' }), false);
+  assert.equal(shouldPlayWidgetNotificationSound({ ...baseInput, attention: 'unknown' }), false);
+  assert.equal(shouldPlayWidgetNotificationSound({ ...baseInput, alreadyKnown: true }), false);
+  assert.equal(shouldPlayWidgetNotificationSound({ ...baseInput, conversationId: 'other-conversation' }), false);
+  assert.equal(shouldPlayWidgetNotificationSound({ ...baseInput, message: { ...message, sender: 'visitor' } }), false);
+  assert.equal(shouldPlayWidgetNotificationSound({ ...baseInput, message: { ...message, sender: 'system' } }), false);
+  assert.equal(shouldPlayWidgetNotificationSound({ ...baseInput, message: { ...message, kind: 'unexpected' } }), false);
+});
+
+test('selected Soft Pebble player rewinds without overlap and media failures stay harmless', async () => {
+  const { createWidgetNotificationSoundPlayer } = loadModule(compiledNotificationSoundModule);
+  const audio = {
+    currentTime: 9,
+    pauseCount: 0,
+    playCount: 0,
+    preload: 'none',
+    pause() { this.pauseCount += 1; },
+    play() {
+      this.playCount += 1;
+      return Promise.reject(new Error('autoplay blocked'));
+    },
+  };
+  const player = createWidgetNotificationSoundPlayer('/soft-pebble.wav', (soundUrl) => {
+    assert.equal(soundUrl, '/soft-pebble.wav');
+    return audio;
+  });
+
+  player.play();
+  audio.currentTime = 7;
+  player.play();
+  await flushAsyncWork();
+  assert.equal(audio.currentTime, 0);
+  assert.equal(audio.playCount, 2);
+  assert.equal(audio.preload, 'auto');
+  player.close();
+  assert.equal(audio.pauseCount, 1);
+  assert.doesNotThrow(() => createWidgetNotificationSoundPlayer('/missing.wav', () => { throw new Error('missing'); }).play());
+  assert.equal(createHash('sha256').update(notificationSoundAsset).digest('hex'), '13d561a0fc84c291829b0bac3f1ae96ac47bb8016341f7d9ffffae214b85d888');
+});
+
+test('sound session keeps history, reconnect duplicates, and attentive delivery silent', () => {
+  const { createWidgetNotificationSoundSession } = loadModule(compiledNotificationSoundModule);
+  let attention = 'unseen';
+  const player = { plays: 0, closes: 0, play() { this.plays += 1; }, close() { this.closes += 1; } };
+  const session = createWidgetNotificationSoundSession(player, () => attention);
+  const historyReply = sampleMessage({ id: 'agent-history', seq: 2, sender: 'agent' });
+  const progress = sampleMessage({ id: 'agent-progress', seq: 3, sender: 'agent', kind: 'progress' });
+  const attentiveFinal = sampleMessage({ id: 'agent-attentive-final', seq: 4, sender: 'agent' });
+  const unseenFinal = sampleMessage({ id: 'agent-unseen-final', seq: 5, sender: 'agent' });
+
+  session.seedHistory('conversation-1', [historyReply]);
+  session.handleMessage(historyReply);
+  session.handleMessage(progress);
+  session.handleMessage(progress);
+  assert.equal(player.plays, 1);
+
+  session.seedHistory('conversation-1', [historyReply, progress]);
+  session.handleMessage(progress);
+  attention = 'attentive';
+  session.handleMessage(attentiveFinal);
+  attention = 'unseen';
+  session.handleMessage(attentiveFinal);
+  session.handleMessage(unseenFinal);
+  assert.equal(player.plays, 2);
+
+  session.close();
+  assert.equal(player.closes, 1);
+});
+
+test('Strict Mode cleanup makes a stale sound session inert', () => {
+  const { createWidgetNotificationSoundSession } = loadModule(compiledNotificationSoundModule);
+  const stalePlayer = { plays: 0, closes: 0, play() { this.plays += 1; }, close() { this.closes += 1; } };
+  const activePlayer = { plays: 0, closes: 0, play() { this.plays += 1; }, close() { this.closes += 1; } };
+  const staleSession = createWidgetNotificationSoundSession(stalePlayer, () => 'unseen');
+  const activeSession = createWidgetNotificationSoundSession(activePlayer, () => 'unseen');
+  const historyReply = sampleMessage({ id: 'agent-history', seq: 2, sender: 'agent' });
+  const progress = sampleMessage({ id: 'agent-progress', seq: 3, sender: 'agent', kind: 'progress' });
+
+  staleSession.seedHistory('conversation-1', [historyReply]);
+  staleSession.close();
+  activeSession.seedHistory('conversation-1', [historyReply]);
+  staleSession.handleMessage(progress);
+  activeSession.handleMessage(progress);
+
+  assert.deepEqual(
+    { stalePlays: stalePlayer.plays, staleCloses: stalePlayer.closes, activePlays: activePlayer.plays },
+    { stalePlays: 0, staleCloses: 1, activePlays: 1 },
+  );
+  activeSession.close();
+});
+
+test('live chat wires history and live delivery through the sound session', () => {
+  const widgetChat = appSource.match(/function WidgetChat[\s\S]*?\n}\n\nfunction mergeLiveMessage/)?.[0] ?? '';
+  assert.match(widgetChat, /createWidgetNotificationSoundSession\(player, \(\) => attentionRef\.current\)/);
+  assert.match(widgetChat, /notificationSoundSessionRef\.current\?\.seedHistory\(/);
+  assert.match(widgetChat, /onMessage: \(message\) => \{\s*if \(!isCurrent\) return;\s*notificationSoundSessionRef\.current\?\.handleMessage\(message\)/);
+  assert.match(appSource, /softPebbleSoundUrl from '\.\/assets\/soft-pebble\.wav\?url'/);
 });
 
 test('widget branding, locale publication, and Escape behavior use the shared contracts', () => {
