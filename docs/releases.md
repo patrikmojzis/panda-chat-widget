@@ -6,6 +6,8 @@ The project uses Semantic Versioning. Release commits are tagged `vX.Y.Z`; prere
 
 The standalone CLI is versioned independently in `packages/cli/package.json`. Publishing it requires a clean Node 22+ package check and an explicit npm release; a repository tag alone does not publish npm packages.
 
+CLI `0.2.0` adds durable correlated progress while preserving the `0.1.1` reply contract. Roll it out server-first: apply migration `0014`, deploy the server and widget to every replica, verify history/SSE behavior, then publish/install the CLI and activate progress callers. Publishing, deployment, and production activation remain separate explicit operations. If rollback follows activation, stop progress callers and finish in-flight intents before reverting the app; keep `0014` unless a verified restore or an intentional metadata downgrade is acceptable.
+
 ## Release gate
 
 A stable release requires:
@@ -14,7 +16,8 @@ A stable release requires:
 2. PostgreSQL migration and delivery integration tests;
 3. a production image build and Compose boot;
 4. browser smoke for the built console and widget;
-5. a documented rollback point and verified database backup.
+5. sequential CLI package check plus `npm pack --dry-run`;
+6. a documented rollback point and verified database backup.
 
 If any gate is missing, publish a prerelease or leave the commit untagged. Do not call an unverified `main` commit a production release.
 

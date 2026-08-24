@@ -4,7 +4,7 @@ import {
   findVisitorSessionForWidget,
   type ConversationErrorResponse,
 } from './conversation.ts';
-import type { ConversationStatus, DatabaseClient } from './db.ts';
+import type { ConversationStatus, DatabaseClient, DatabaseExecutor } from './db.ts';
 import type { PandaConnectionCrypto } from './panda-connection-crypto.ts';
 import type { ConversationMessageEventEmitter } from './message-events.ts';
 import {
@@ -218,8 +218,22 @@ export function registerVisitorMessageRoutes(app: FastifyInstance, options: Visi
     let messageWrite;
     try {
       messageWrite = await options.database.transaction().execute(async (transaction) => {
+        const lockedConversation = await findConversationForVisitorMessage(
+          transaction,
+          {
+            widgetId: widgetLookup.widget.id,
+            visitorSessionId: visitorSession.visitorSessionId,
+            conversationId: conversation.conversationId,
+          },
+          { forUpdate: true },
+        );
+
+        if (lockedConversation.status !== 'open') {
+          return lockedConversation;
+        }
+
         const messageResult = await insertVisitorConversationMessage(transaction, {
-          conversationId: conversation.conversationId,
+          conversationId: lockedConversation.conversationId,
           sender: 'visitor',
           clientMessageId: messageRequest.request.clientMessageId,
           body: messageRequest.request.body,
@@ -251,7 +265,11 @@ export function registerVisitorMessageRoutes(app: FastifyInstance, options: Visi
           }
         }
 
-        return { messageResult, messagesToEmit: messageResult.inserted ? [messageResult.message] : [] };
+        return {
+          status: 'written' as const,
+          messageResult,
+          messagesToEmit: messageResult.inserted ? [messageResult.message] : [],
+        };
       });
     } catch (error) {
       if (error instanceof PandaConnectionUnavailableError) {
@@ -261,6 +279,14 @@ export function registerVisitorMessageRoutes(app: FastifyInstance, options: Visi
         });
       }
       throw error;
+    }
+
+    if (messageWrite.status === 'not_found') {
+      return reply.status(404).send({ error: 'conversation_not_found' });
+    }
+
+    if (messageWrite.status === 'closed') {
+      return reply.status(409).send({ error: 'conversation_closed' });
     }
 
     for (const message of messageWrite.messagesToEmit) {
@@ -445,16 +471,22 @@ export type FindConversationForVisitorMessageInput = {
 };
 
 export async function findConversationForVisitorMessage(
-  database: DatabaseClient,
+  database: DatabaseExecutor,
   input: FindConversationForVisitorMessageInput,
+  options: { forUpdate?: boolean } = {},
 ): Promise<ConversationOwnershipResult> {
-  const row = (await database
+  let query = database
     .selectFrom('conversations')
     .select(['id', 'status'])
     .where('id', '=', input.conversationId)
     .where('widget_id', '=', input.widgetId)
-    .where('visitor_session_id', '=', input.visitorSessionId)
-    .executeTakeFirst()) as ConversationOwnershipRow | undefined;
+    .where('visitor_session_id', '=', input.visitorSessionId);
+
+  if (options.forUpdate) {
+    query = query.forUpdate();
+  }
+
+  const row = (await query.executeTakeFirst()) as ConversationOwnershipRow | undefined;
 
   if (!row) {
     return { status: 'not_found' };

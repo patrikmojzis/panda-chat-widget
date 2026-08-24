@@ -5,8 +5,10 @@ import { buildApp } from './app.ts';
 import type { DatabaseClient } from './db.ts';
 import type { ConversationMessageEventEmitter } from './message-events.ts';
 import {
+  PANDA_PROGRESS_INGRESS_KIND,
   PANDA_REPLY_INGRESS_KIND,
   PANDA_REPLY_TEXT_MAX_LENGTH,
+  parsePandaProgressIngressPayloadV1,
   parsePandaReplyIngressPayloadV1,
 } from './panda-reply-contract.ts';
 import type { ApplyPandaReplyIngressPayloadV1Result } from './panda-reply-ingress.ts';
@@ -22,9 +24,19 @@ const message = {
   conversationId: 'conversation-1',
   seq: 2,
   sender: 'agent' as const,
+  kind: 'message' as const,
+  replyToMessageId: 'visitor-message-1',
   clientMessageId: 'panda-reply-v1:intent-1',
   body: 'Hello from Panda.',
   createdAt: new Date('2026-01-01T00:00:00.000Z'),
+};
+const progressMessage = {
+  ...message,
+  id: 'progress-message-1',
+  seq: 3,
+  kind: 'progress' as const,
+  clientMessageId: 'panda-progress-v1:intent-1:pg_progress-1',
+  body: 'Still checking the records.',
 };
 
 test('reply authentication hashes a valid token and resolves exactly one widget', async () => {
@@ -90,6 +102,28 @@ test('production reply contract accepts one exact normalized V1 payload', () => 
   }
 });
 
+test('production progress contract accepts only the exact normalized V1 payload', () => {
+  assert.deepEqual(parsePandaProgressIngressPayloadV1(progressPayload('  Still checking the records.  ')), {
+    valid: true,
+    payload: progressPayload('Still checking the records.'),
+  });
+
+  for (const invalid of [
+    null,
+    { ...progressPayload(), version: 2 },
+    { ...progressPayload(), kind: PANDA_REPLY_INGRESS_KIND },
+    { ...progressPayload(), extra: true },
+    { ...progressPayload(), progress: { ...progressPayload().progress, extra: true } },
+    { ...progressPayload(), progress: { id: 'progress-1', text: 'Still checking.' } },
+    { ...progressPayload(), progress: { id: ' pg_progress-1', text: 'Still checking.' } },
+    { ...progressPayload(), progress: { id: 'x'.repeat(256), text: 'Still checking.' } },
+    { ...progressPayload(), progress: { id: 'pg_progress-1', text: ' ' } },
+    { ...progressPayload(), progress: { id: 'pg_progress-1', text: 'x'.repeat(PANDA_REPLY_TEXT_MAX_LENGTH + 1) } },
+  ]) {
+    assert.deepEqual(parsePandaProgressIngressPayloadV1(invalid), { valid: false, reason: 'invalid_payload' });
+  }
+});
+
 test('reply route is always registered and rejects requests without a widget token', async () => {
   const app = buildApp({ database });
 
@@ -140,17 +174,19 @@ test('reply tokens cannot submit correlation IDs for another widget', async () =
   });
 
   try {
-    const response = await app.inject({
-      method: 'POST',
-      url: PANDA_REPLY_INGRESS_PATH,
-      headers: { authorization: `Bearer ${TOKEN}` },
-      payload: {
-        ...replyPayload(),
-        correlationIds: { ...replyPayload().correlationIds, widgetId: 'widget-2' },
-      },
-    });
-    assert.equal(response.statusCode, 403);
-    assert.deepEqual(response.json(), { error: 'forbidden', reason: 'widget_mismatch' });
+    for (const payload of [replyPayload(), progressPayload()]) {
+      const response = await app.inject({
+        method: 'POST',
+        url: PANDA_REPLY_INGRESS_PATH,
+        headers: { authorization: `Bearer ${TOKEN}` },
+        payload: {
+          ...payload,
+          correlationIds: { ...payload.correlationIds, widgetId: 'widget-2' },
+        },
+      });
+      assert.equal(response.statusCode, 403);
+      assert.deepEqual(response.json(), { error: 'forbidden', reason: 'widget_mismatch' });
+    }
     assert.equal(applyCount, 0);
   } finally {
     await app.close();
@@ -181,7 +217,13 @@ test('reply route inserts once, emits after insertion, and returns an idempotent
     assert.deepEqual(inserted.json(), {
       accepted: true,
       replayed: false,
-      message: { id: 'agent-message-1', conversationId: 'conversation-1', seq: 2 },
+      message: {
+        id: 'agent-message-1',
+        conversationId: 'conversation-1',
+        seq: 2,
+        kind: 'message',
+        replyToMessageId: 'visitor-message-1',
+      },
     });
     assert.equal(inserted.headers['cache-control'], 'no-store');
     assert.deepEqual(appliedPayloads, [replyPayload()]);
@@ -199,6 +241,44 @@ test('reply route inserts once, emits after insertion, and returns an idempotent
     assert.equal(replayed.statusCode, 200);
     assert.equal(replayed.json().replayed, true);
     assert.deepEqual(emittedMessages, [message]);
+  } finally {
+    await app.close();
+  }
+});
+
+test('the existing reply URL persists and emits progress as a distinct durable message', async () => {
+  const appliedPayloads: unknown[] = [];
+  const emittedMessages: unknown[] = [];
+  const app = buildReplyApp({
+    messageEvents: eventEmitter(emittedMessages),
+    applyReply: async (_database, payload) => {
+      appliedPayloads.push(payload);
+      return { applied: true, inserted: true, message: progressMessage };
+    },
+  });
+
+  try {
+    const response = await app.inject({
+      method: 'POST',
+      url: PANDA_REPLY_INGRESS_PATH,
+      headers: { authorization: `Bearer ${TOKEN}` },
+      payload: progressPayload(),
+    });
+
+    assert.equal(response.statusCode, 201);
+    assert.deepEqual(response.json(), {
+      accepted: true,
+      replayed: false,
+      message: {
+        id: 'progress-message-1',
+        conversationId: 'conversation-1',
+        seq: 3,
+        kind: 'progress',
+        replyToMessageId: 'visitor-message-1',
+      },
+    });
+    assert.deepEqual(appliedPayloads, [progressPayload()]);
+    assert.deepEqual(emittedMessages, [progressMessage]);
   } finally {
     await app.close();
   }
@@ -335,5 +415,17 @@ function replyPayload(text = 'Hello from Panda.') {
       clientMessageId: 'client-message-1',
     },
     reply: { text },
+  };
+}
+
+function progressPayload(text = 'Still checking the records.') {
+  return {
+    version: 1 as const,
+    kind: PANDA_PROGRESS_INGRESS_KIND,
+    correlationIds: replyPayload().correlationIds,
+    progress: {
+      id: 'pg_progress-1',
+      text,
+    },
   };
 }

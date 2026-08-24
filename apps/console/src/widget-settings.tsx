@@ -803,9 +803,9 @@ export function WidgetSettingsPage({
                 <div className="grid gap-3 rounded-xl border bg-muted/20 p-4">
                   <strong className="text-sm">Save this reply token now—it will not be shown again.</strong>
                   <Textarea readOnly className="font-mono text-xs" value={oneTimeReplyToken} aria-label="One-time Panda reply token" />
-                  <Textarea readOnly className="min-h-32 font-mono text-xs" value={replyCliSnippet(pandaConnection.replyApiUrl, oneTimeReplyToken)} aria-label="Panda reply CLI setup" />
+                  <Textarea readOnly className="min-h-40 font-mono text-xs" value={replyCliSnippet(pandaConnection.replyApiUrl, oneTimeReplyToken)} aria-label="Panda progress and reply CLI setup" />
                   <Button variant="outline" type="button" onClick={() => void copyText(replyCliSnippet(pandaConnection.replyApiUrl!, oneTimeReplyToken), () => undefined, 'CLI setup copied')}>Copy CLI setup</Button>
-                  <Textarea readOnly className="min-h-48 font-mono text-xs" value={replyCurlSnippet(pandaConnection.replyApiUrl, oneTimeReplyToken)} aria-label="Panda reply curl example" />
+                  <Textarea readOnly className="min-h-64 font-mono text-xs" value={replyCurlSnippet(pandaConnection.replyApiUrl, oneTimeReplyToken)} aria-label="Panda progress and reply curl examples" />
                   <Button variant="outline" type="button" onClick={() => void copyText(replyCurlSnippet(pandaConnection.replyApiUrl!, oneTimeReplyToken), () => undefined, 'curl example copied')}>Copy curl example</Button>
                 </div>
               ) : null}
@@ -1092,24 +1092,43 @@ function proxySnippets(gatewayBaseUrl: string | null): { caddy: string; nginx: s
 }
 
 function replyCliSnippet(replyApiUrl: string, replyToken: string): string {
-  return `export PANDA_REPLY_API_URL='${replyApiUrl}'\nexport PANDA_REPLY_API_TOKEN='${replyToken}'\npanda-widget reply --dispatch dispatch.json --text \"Your reply\"`;
+  return `export CHAT_WIDGET_REPLY_API_URL='${replyApiUrl}'\nexport CHAT_WIDGET_REPLY_API_TOKEN='${replyToken}'\npanda-widget progress --dispatch dispatch.json --text \"I found the dashboard; checking records now.\"\npanda-widget reply --dispatch dispatch.json --text \"Your final reply\"`;
 }
 
 function replyCurlSnippet(replyApiUrl: string, replyToken: string): string {
+  const progressPayload = JSON.stringify({
+    version: 1,
+    kind: 'panda-chat-widget.progress',
+    correlationIds: replyCorrelationIds(),
+    progress: { id: 'pg_replace-with-stable-id', text: 'I found the dashboard; checking records now.' },
+  });
   const payload = JSON.stringify({
     version: 1,
     kind: 'panda-chat-widget.reply',
-    correlationIds: {
-      intentId: '<intentId>',
-      widgetId: '<widgetId>',
-      conversationId: '<conversationId>',
-      visitorSessionId: '<visitorSessionId>',
-      visitorMessageId: '<visitorMessageId>',
-      clientMessageId: '<clientMessageId>',
-    },
-    reply: { text: 'Your reply' },
+    correlationIds: replyCorrelationIds(),
+    reply: { text: 'Your final reply' },
   });
-  return `curl --fail-with-body --retry 3 '${replyApiUrl}' \\\n+  -H 'Authorization: Bearer ${replyToken}' \\\n+  -H 'Content-Type: application/json' \\\n+  --data '${payload}'`;
+  return `# Durable progress\n${curlCommand(replyApiUrl, replyToken, progressPayload)}\n\n# Terminal reply\n${curlCommand(replyApiUrl, replyToken, payload)}`;
+}
+
+function replyCorrelationIds() {
+  return {
+    intentId: '<intentId>',
+    widgetId: '<widgetId>',
+    conversationId: '<conversationId>',
+    visitorSessionId: '<visitorSessionId>',
+    visitorMessageId: '<visitorMessageId>',
+    clientMessageId: '<clientMessageId>',
+  };
+}
+
+function curlCommand(replyApiUrl: string, replyToken: string, payload: string): string {
+  return [
+    `curl --fail-with-body --retry 3 '${replyApiUrl}' \\`,
+    `  -H 'Authorization: Bearer ${replyToken}' \\`,
+    "  -H 'Content-Type: application/json' \\",
+    `  --data '${payload}'`,
+  ].join('\n');
 }
 
 function formatDate(value: string): string {

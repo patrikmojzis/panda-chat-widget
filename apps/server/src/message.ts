@@ -1,12 +1,14 @@
 import type { Insertable } from 'kysely';
 
-import type { DatabaseExecutor, DatabaseSchema, MessageSender } from './db.ts';
+import type { DatabaseExecutor, DatabaseSchema, MessageKind, MessageSender } from './db.ts';
 
 export type ConversationMessage = {
   id: string;
   conversationId: string;
   seq: number;
   sender: MessageSender;
+  kind: MessageKind;
+  replyToMessageId: string | null;
   clientMessageId: string | null;
   body: string;
   createdAt: Date;
@@ -25,6 +27,8 @@ export type InsertConversationMessageInput =
   | {
       conversationId: string;
       sender: NonVisitorMessageSender;
+      kind?: MessageKind;
+      replyToMessageId?: string | null;
       clientMessageId?: string | null;
       body: string;
       now?: Date;
@@ -39,6 +43,8 @@ type MessageRow = {
   conversation_id: string;
   seq: number;
   sender: MessageSender;
+  message_kind: MessageKind;
+  reply_to_message_id: string | null;
   client_message_id: string | null;
   body: string;
   created_at: Date;
@@ -57,6 +63,7 @@ export async function getNextMessageSeq(database: DatabaseExecutor, conversation
 }
 
 type VisitorConversationMessageInput = Extract<InsertConversationMessageInput, { sender: 'visitor' }>;
+type NonVisitorConversationMessageInput = Exclude<InsertConversationMessageInput, { sender: 'visitor' }>;
 
 export type InsertVisitorConversationMessageResult = {
   inserted: boolean;
@@ -109,7 +116,7 @@ export async function insertVisitorConversationMessage(
 
 async function insertNewConversationMessage(
   database: DatabaseExecutor,
-  input: InsertConversationMessageInput,
+  input: NonVisitorConversationMessageInput,
 ): Promise<ConversationMessage> {
   const seq = await getNextMessageSeq(database, input.conversationId);
   const createdAt = input.now ?? new Date();
@@ -117,6 +124,8 @@ async function insertNewConversationMessage(
     conversation_id: input.conversationId,
     seq,
     sender: input.sender,
+    message_kind: input.kind ?? 'message',
+    reply_to_message_id: input.replyToMessageId ?? null,
     client_message_id: input.clientMessageId ?? null,
     body: input.body,
     created_at: createdAt,
@@ -125,7 +134,7 @@ async function insertNewConversationMessage(
   const row = (await database
     .insertInto('messages')
     .values(values)
-    .returning(['id', 'conversation_id', 'seq', 'sender', 'client_message_id', 'body', 'created_at'])
+    .returning(['id', 'conversation_id', 'seq', 'sender', 'message_kind', 'reply_to_message_id', 'client_message_id', 'body', 'created_at'])
     .executeTakeFirstOrThrow()) as MessageRow;
 
   return toConversationMessage(row);
@@ -141,6 +150,8 @@ async function insertNewVisitorConversationMessage(
     conversation_id: input.conversationId,
     seq,
     sender: input.sender,
+    message_kind: 'message',
+    reply_to_message_id: null,
     client_message_id: input.clientMessageId,
     body: input.body,
     created_at: createdAt,
@@ -155,7 +166,7 @@ async function insertNewVisitorConversationMessage(
         .where('client_message_id', 'is not', null)
         .doNothing(),
     )
-    .returning(['id', 'conversation_id', 'seq', 'sender', 'client_message_id', 'body', 'created_at'])
+    .returning(['id', 'conversation_id', 'seq', 'sender', 'message_kind', 'reply_to_message_id', 'client_message_id', 'body', 'created_at'])
     .executeTakeFirst()) as MessageRow | undefined;
 
   return row ? toConversationMessage(row) : null;
@@ -172,7 +183,7 @@ async function findVisitorMessageByClientMessageId(
 ): Promise<ConversationMessage | null> {
   const row = (await database
     .selectFrom('messages')
-    .select(['id', 'conversation_id', 'seq', 'sender', 'client_message_id', 'body', 'created_at'])
+    .select(['id', 'conversation_id', 'seq', 'sender', 'message_kind', 'reply_to_message_id', 'client_message_id', 'body', 'created_at'])
     .where('conversation_id', '=', input.conversationId)
     .where('client_message_id', '=', input.clientMessageId)
     .where('sender', '=', 'visitor')
@@ -192,7 +203,7 @@ export async function readMessagesForConversation(
 ): Promise<ConversationMessage[]> {
   let query = database
     .selectFrom('messages')
-    .select(['id', 'conversation_id', 'seq', 'sender', 'client_message_id', 'body', 'created_at'])
+    .select(['id', 'conversation_id', 'seq', 'sender', 'message_kind', 'reply_to_message_id', 'client_message_id', 'body', 'created_at'])
     .where('conversation_id', '=', conversationId);
 
   if (options.afterSeq !== undefined) {
@@ -211,6 +222,8 @@ function toConversationMessage(row: MessageRow): ConversationMessage {
     conversationId: row.conversation_id,
     seq: row.seq,
     sender: row.sender,
+    kind: row.message_kind,
+    replyToMessageId: row.reply_to_message_id,
     clientMessageId: row.client_message_id,
     body: row.body,
     createdAt: row.created_at,

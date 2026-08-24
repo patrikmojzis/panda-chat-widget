@@ -73,6 +73,8 @@ function message(input: MessageInput): ConversationMessage {
     conversationId: input.conversationId,
     seq: input.seq,
     sender: input.sender ?? 'visitor',
+    kind: 'message',
+    replyToMessageId: null,
     clientMessageId: input.clientMessageId ?? null,
     body: input.body,
     createdAt: FIRST_CREATED_AT,

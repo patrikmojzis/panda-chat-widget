@@ -46,6 +46,12 @@ test('Gateway visitor events contain stable correlation and a server-owned reply
       kind: 'panda-chat-widget.reply',
       url: 'https://chat.example.com/api/integrations/panda/v1/replies',
     },
+    progress: {
+      version: 1,
+      kind: 'panda-chat-widget.progress',
+      url: 'https://chat.example.com/api/integrations/panda/v1/replies',
+      maxMessages: 100,
+    },
   });
   assert.doesNotMatch(event.text, /client-secret|pcwr_/);
 });

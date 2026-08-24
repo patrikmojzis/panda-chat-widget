@@ -28,20 +28,34 @@ test('streamVisitorMessageEvents writes catch-up before live events and cleans u
     request,
   });
 
-  messageEvents.emit(message({ id: 'message-2', conversationId: 'conversation-a', seq: 2, sender: 'agent', body: 'Live' }));
+  messageEvents.emit(message({
+    id: 'message-2',
+    conversationId: 'conversation-a',
+    seq: 2,
+    sender: 'agent',
+    kind: 'progress',
+    replyToMessageId: 'message-1',
+    body: 'Live',
+  }));
   messageEvents.emit(message({ id: 'message-other', conversationId: 'conversation-b', seq: 3, body: 'Other conversation' }));
   request.emit('close');
   messageEvents.emit(message({ id: 'message-3', conversationId: 'conversation-a', seq: 4, body: 'After close' }));
 
   assert.deepEqual(
     parseServerSentEvents(chunks.join('')).map((event) => {
-      const data = event.data as { message: { seq: number; body: string } };
+      const data = event.data as { message: { seq: number; body: string; kind: string; replyToMessageId: string | null } };
 
-      return { event: event.event, seq: data.message.seq, body: data.message.body };
+      return {
+        event: event.event,
+        seq: data.message.seq,
+        body: data.message.body,
+        kind: data.message.kind,
+        replyToMessageId: data.message.replyToMessageId,
+      };
     }),
     [
-      { event: 'message', seq: 1, body: 'Catch-up' },
-      { event: 'message', seq: 2, body: 'Live' },
+      { event: 'message', seq: 1, body: 'Catch-up', kind: 'message', replyToMessageId: null },
+      { event: 'message', seq: 2, body: 'Live', kind: 'progress', replyToMessageId: 'message-1' },
     ],
   );
   assert.doesNotMatch(chunks.join(''), /Other conversation|After close/);
@@ -196,6 +210,8 @@ type MessageInput = {
   conversationId: string;
   seq: number;
   sender?: MessageSender;
+  kind?: 'message' | 'progress';
+  replyToMessageId?: string | null;
   clientMessageId?: string | null;
   body: string;
 };
@@ -206,6 +222,8 @@ function message(input: MessageInput): ConversationMessage {
     conversationId: input.conversationId,
     seq: input.seq,
     sender: input.sender ?? 'visitor',
+    kind: input.kind ?? 'message',
+    replyToMessageId: input.replyToMessageId ?? null,
     clientMessageId: input.clientMessageId ?? null,
     body: input.body,
     createdAt: FIRST_CREATED_AT,

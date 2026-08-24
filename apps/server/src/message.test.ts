@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
-import type { DatabaseClient, MessageSender } from './db.ts';
+import type { DatabaseClient, MessageKind, MessageSender } from './db.ts';
 import {
   getNextMessageSeq,
   insertConversationMessage,
@@ -15,6 +15,8 @@ type StoredMessage = {
   conversation_id: string;
   seq: number;
   sender: MessageSender;
+  message_kind: MessageKind;
+  reply_to_message_id: string | null;
   client_message_id: string | null;
   body: string;
   created_at: Date;
@@ -328,6 +330,8 @@ test('insertConversationMessage assigns stable increasing seq values per convers
     conversationId: 'conversation-a',
     seq: 1,
     sender: 'visitor',
+    kind: 'message',
+    replyToMessageId: null,
     clientMessageId: 'client-message-1',
     body: 'Hello',
     createdAt: FIRST_CREATED_AT,
@@ -337,6 +341,8 @@ test('insertConversationMessage assigns stable increasing seq values per convers
     conversationId: 'conversation-a',
     seq: 2,
     sender: 'visitor',
+    kind: 'message',
+    replyToMessageId: null,
     clientMessageId: 'client-message-2',
     body: 'I need help',
     createdAt: SECOND_CREATED_AT,
@@ -346,6 +352,8 @@ test('insertConversationMessage assigns stable increasing seq values per convers
     conversationId: 'conversation-b',
     seq: 1,
     sender: 'agent',
+    kind: 'message',
+    replyToMessageId: null,
     clientMessageId: null,
     body: 'Fresh conversation',
     createdAt: FIRST_CREATED_AT,
@@ -409,6 +417,8 @@ test('insertConversationMessage replays an existing visitor message without allo
     conversationId: 'conversation-a',
     seq: 1,
     sender: 'visitor',
+    kind: 'message',
+    replyToMessageId: null,
     clientMessageId: 'client-message-1',
     body: 'Original body',
     createdAt: FIRST_CREATED_AT,
@@ -446,6 +456,8 @@ test('insertVisitorConversationMessage replays a concurrent duplicate without th
     conversationId: 'conversation-a',
     seq: 1,
     sender: 'visitor',
+    kind: 'message',
+    replyToMessageId: null,
     clientMessageId: 'client-message-1',
     body: 'Original body',
     createdAt: FIRST_CREATED_AT,
@@ -488,6 +500,8 @@ test('insertConversationMessage keeps visitor client message ids scoped to a con
     conversationId: 'conversation-b',
     seq: 1,
     sender: 'visitor',
+    kind: 'message',
+    replyToMessageId: null,
     clientMessageId: 'client-message-1',
     body: 'Same client id in another conversation',
     createdAt: SECOND_CREATED_AT,
@@ -533,6 +547,8 @@ test('insertVisitorConversationMessage reports whether the visitor message was n
     conversationId: 'conversation-a',
     seq: 2,
     sender: 'visitor',
+    kind: 'message',
+    replyToMessageId: null,
     clientMessageId: 'client-message-2',
     body: 'Fresh visitor message',
     createdAt: SECOND_CREATED_AT,
@@ -606,6 +622,8 @@ type MessageRowInput = {
   conversationId: string;
   seq: number;
   sender?: MessageSender;
+  kind?: MessageKind;
+  replyToMessageId?: string | null;
   clientMessageId?: string | null;
   body?: string;
   createdAt?: Date;
@@ -617,6 +635,8 @@ function messageRow(input: MessageRowInput): StoredMessage {
     conversation_id: input.conversationId,
     seq: input.seq,
     sender: input.sender ?? 'visitor',
+    message_kind: input.kind ?? 'message',
+    reply_to_message_id: input.replyToMessageId ?? null,
     client_message_id: input.clientMessageId ?? `client-${input.id}`,
     body: input.body ?? input.id,
     created_at: input.createdAt ?? FIRST_CREATED_AT,

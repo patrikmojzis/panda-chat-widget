@@ -109,6 +109,8 @@ type StoredMessage = {
   conversation_id: string;
   seq: number;
   sender: string;
+  message_kind: 'message' | 'progress';
+  reply_to_message_id: string | null;
   client_message_id: string | null;
   body: string;
   created_at: Date | string;
@@ -366,6 +368,8 @@ function messageRow(
     conversation_id: conversationId,
     seq,
     sender,
+    message_kind: 'message',
+    reply_to_message_id: null,
     client_message_id: clientMessageId,
     body: 'Local fake reply diagnostic test row',
     created_at: createdAt,

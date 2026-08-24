@@ -14,6 +14,7 @@ import {
   type PandaGatewayClientTlsIdentity,
 } from './panda-gateway-client.ts';
 import { readActivePandaGatewayClientTls } from './panda-mtls-runtime.ts';
+import { PANDA_PROGRESS_MAX_MESSAGES } from './panda-reply-contract.ts';
 import { PANDA_REPLY_INGRESS_PATH } from './panda-reply-routes.ts';
 import { readPandaWidgetConnection, type PandaWidgetConnection } from './panda-widget-connections.ts';
 import { readAuthenticatedActorForVisitorSession, type VerifiedWidgetActor } from './widget-identity.ts';
@@ -207,6 +208,12 @@ export function buildPandaGatewayVisitorEvent(
         version: 1,
         kind: 'panda-chat-widget.reply',
         url: `${publicAppOrigin}${PANDA_REPLY_INGRESS_PATH}`,
+      },
+      progress: {
+        version: 1,
+        kind: 'panda-chat-widget.progress',
+        url: `${publicAppOrigin}${PANDA_REPLY_INGRESS_PATH}`,
+        maxMessages: PANDA_PROGRESS_MAX_MESSAGES,
       },
     }),
     idempotencyKey: `panda-chat-widget-v1:${intent.id}`,

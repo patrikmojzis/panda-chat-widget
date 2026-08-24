@@ -7,6 +7,7 @@ import { sql } from 'kysely';
 import { buildApp } from '../../dist/app.js';
 import { hashSessionToken } from '../../dist/auth-session.js';
 import { createDatabase, closeDatabase } from '../../dist/db.js';
+import { readMessagesForConversation } from '../../dist/message.js';
 import { createMigrator } from '../../dist/migration-runner.js';
 import { createPandaConnectionCrypto } from '../../dist/panda-connection-crypto.js';
 import {
@@ -22,7 +23,10 @@ import {
 } from '../../dist/panda-delivery-intents.js';
 import { runPandaDeliveryBatch } from '../../dist/panda-delivery-worker.js';
 import { PandaGatewayRequestError } from '../../dist/panda-gateway-client.js';
-import { applyPandaReplyIngressPayloadV1 } from '../../dist/panda-reply-ingress.js';
+import {
+  applyPandaProgressIngressPayloadV1,
+  applyPandaReplyIngressPayloadV1,
+} from '../../dist/panda-reply-ingress.js';
 import { readPandaWidgetConnection, savePandaWidgetConnection } from '../../dist/panda-widget-connections.js';
 import { saveWidgetIdentityConfiguration } from '../../dist/widget-identity.js';
 
@@ -73,6 +77,8 @@ test('PostgreSQL Panda delivery lifecycle', async (suite) => {
       assert.equal(await columnExists(database, 'widgets', 'auth_policy'), true);
       assert.equal(await columnExists(database, 'widgets', 'locale'), true);
       assert.equal(await columnExists(database, 'widgets', 'assistant_avatar_bytes'), true);
+      assert.equal(await columnExists(database, 'messages', 'message_kind'), true);
+      assert.equal(await columnExists(database, 'messages', 'reply_to_message_id'), true);
       const existingDesign = await database
         .selectFrom('widgets')
         .select(['locale', 'assistant_avatar_bytes', 'assistant_avatar_sha256', 'assistant_avatar_updated_at'])
@@ -86,6 +92,11 @@ test('PostgreSQL Panda delivery lifecycle', async (suite) => {
       await assert.rejects(sql`
         update widgets set assistant_avatar_sha256 = ${'a'.repeat(64)} where id = ${ids.widget}
       `.execute(database), (error) => error?.code === '23514');
+
+      assertMigrationSuccess(await migrator.migrateDown());
+      assert.equal(await columnExists(database, 'messages', 'message_kind'), false);
+      assert.equal(await columnExists(database, 'messages', 'reply_to_message_id'), false);
+      assert.equal(await columnExists(database, 'widgets', 'locale'), true);
 
       assertMigrationSuccess(await migrator.migrateDown());
       assert.equal(await columnExists(database, 'widgets', 'locale'), false);
@@ -109,6 +120,54 @@ test('PostgreSQL Panda delivery lifecycle', async (suite) => {
 
       assertMigrationSuccess(await migrator.migrateDown());
       assert.equal(await tableExists(database, 'panda_widget_connections'), false);
+    });
+
+    await suite.test('migration 0014 backfills terminal correlations and enforces progress shape', async () => {
+      await resetDatabase(database);
+      const migrator = createMigrator(database);
+      assertMigrationSuccess(await migrator.migrateTo('0013_widget_design_customization'));
+      await seedConversation(database);
+      const fixture = await seedIntent(database, 1);
+      const terminalMessageId = '70000000-0000-4000-8000-000000000001';
+      await database.insertInto('messages').values({
+        id: terminalMessageId,
+        conversation_id: ids.conversation,
+        seq: 2,
+        sender: 'agent',
+        client_message_id: `panda-reply-v1:${fixture.intentId}`,
+        body: 'Existing terminal reply',
+      }).execute();
+
+      assertMigrationSuccess(await migrator.migrateToLatest());
+      const backfilled = await database
+        .selectFrom('messages')
+        .select(['message_kind', 'reply_to_message_id'])
+        .where('id', '=', terminalMessageId)
+        .executeTakeFirstOrThrow();
+      assert.deepEqual(backfilled, {
+        message_kind: 'message',
+        reply_to_message_id: fixture.messageId,
+      });
+      assert.equal(await indexExists(database, 'messages_reply_to_message_id_idx'), true);
+
+      await assert.rejects(
+        sql`insert into messages (
+          id, conversation_id, seq, sender, message_kind, reply_to_message_id, client_message_id, body
+        ) values (
+          '70000000-0000-4000-8000-000000000002', ${ids.conversation}, 3,
+          'visitor', 'progress', ${fixture.messageId}, 'panda-progress-v1:invalid', 'Invalid progress'
+        )`.execute(database),
+        (error) => error?.code === '23514',
+      );
+      await assert.rejects(
+        sql`insert into messages (
+          id, conversation_id, seq, sender, message_kind, reply_to_message_id, client_message_id, body
+        ) values (
+          '70000000-0000-4000-8000-000000000003', ${ids.conversation}, 3,
+          'agent', 'progress', null, 'panda-progress-v1:uncorrelated', 'Invalid progress'
+        )`.execute(database),
+        (error) => error?.code === '23514',
+      );
     });
 
     await suite.test('authenticated identities recover one account session and cannot cross account boundaries', async () => {
@@ -619,6 +678,245 @@ test('PostgreSQL Panda delivery lifecycle', async (suite) => {
         await closeDatabase(secondDatabase);
       }
     });
+
+    await suite.test('durable progress is ordered, idempotent, bounded, and terminal replies close the intent', async () => {
+      await migrateFresh(database);
+      await seedConversation(database);
+      const fixture = await seedIntent(database, 1);
+      const [claimed] = await claimPandaDeliveryIntentBatch(database, {
+        now: new Date('2026-08-03T12:00:00.000Z'),
+        claimId: '50000000-0000-4000-8000-000000000005',
+      });
+      assert.ok(claimed);
+
+      const firstPayload = progressPayload(fixture, 'pg_first', 'Checking the dashboard.');
+      const first = await applyPandaProgressIngressPayloadV1(database, firstPayload, {
+        now: new Date('2026-08-03T12:00:01.000Z'),
+        progressLimit: 2,
+      });
+      assert.equal(first.applied, true);
+      assert.equal(first.inserted, true);
+      assert.equal(first.message.kind, 'progress');
+      assert.equal(first.message.replyToMessageId, fixture.messageId);
+
+      const replay = await applyPandaProgressIngressPayloadV1(database, firstPayload, { progressLimit: 2 });
+      assert.deepEqual(
+        { applied: replay.applied, inserted: replay.applied ? replay.inserted : null },
+        { applied: true, inserted: false },
+      );
+
+      const conflictingReplay = await applyPandaProgressIngressPayloadV1(
+        database,
+        progressPayload(fixture, 'pg_first', 'Different text.'),
+        { progressLimit: 2 },
+      );
+      assert.deepEqual(conflictingReplay, { applied: false, reason: 'idempotency_conflict' });
+
+      const second = await applyPandaProgressIngressPayloadV1(
+        database,
+        progressPayload(fixture, 'pg_second', 'Checking the underlying records.'),
+        { now: new Date('2026-08-03T12:00:02.000Z'), progressLimit: 2 },
+      );
+      assert.equal(second.applied, true);
+      assert.equal(second.inserted, true);
+
+      const overLimit = await applyPandaProgressIngressPayloadV1(
+        database,
+        progressPayload(fixture, 'pg_third', 'One more update.'),
+        { progressLimit: 2 },
+      );
+      assert.deepEqual(overLimit, { applied: false, reason: 'progress_limit_reached' });
+
+      const replyPayload = {
+        version: 1,
+        kind: 'panda-chat-widget.reply',
+        correlationIds: correlationIds(fixture),
+        reply: { text: 'The records are healthy.' },
+      };
+      const final = await applyPandaReplyIngressPayloadV1(database, replyPayload, {
+        now: new Date('2026-08-03T12:00:03.000Z'),
+      });
+      assert.equal(final.applied, true);
+      assert.equal(final.inserted, true);
+      assert.equal(final.message.kind, 'message');
+      assert.equal(final.message.replyToMessageId, fixture.messageId);
+
+      const replayAfterFinal = await applyPandaProgressIngressPayloadV1(database, firstPayload, { progressLimit: 2 });
+      assert.equal(replayAfterFinal.applied, true);
+      assert.equal(replayAfterFinal.inserted, false);
+      const newAfterFinal = await applyPandaProgressIngressPayloadV1(
+        database,
+        progressPayload(fixture, 'pg_after-final', 'Too late.'),
+        { progressLimit: 2 },
+      );
+      assert.deepEqual(newAfterFinal, { applied: false, reason: 'intent_reply_state_conflict' });
+
+      const durableMessages = await readMessagesForConversation(database, ids.conversation);
+      assert.deepEqual(
+        durableMessages.map(({ seq, sender, kind, replyToMessageId, body }) => ({
+          seq,
+          sender,
+          kind,
+          replyToMessageId,
+          body,
+        })),
+        [
+          { seq: 1, sender: 'visitor', kind: 'message', replyToMessageId: null, body: 'Visitor message 1' },
+          { seq: 2, sender: 'agent', kind: 'progress', replyToMessageId: fixture.messageId, body: 'Checking the dashboard.' },
+          { seq: 3, sender: 'agent', kind: 'progress', replyToMessageId: fixture.messageId, body: 'Checking the underlying records.' },
+          { seq: 4, sender: 'agent', kind: 'message', replyToMessageId: fixture.messageId, body: 'The records are healthy.' },
+        ],
+      );
+
+      const intent = await database
+        .selectFrom('panda_delivery_intents')
+        .select(['status', 'replied_at'])
+        .where('id', '=', fixture.intentId)
+        .executeTakeFirstOrThrow();
+      assert.equal(intent.status, 'replied');
+      assert.ok(intent.replied_at);
+    });
+
+    await suite.test('progress and final races serialize without writing progress after completion', async () => {
+      await migrateFresh(database);
+      const secondDatabase = createDatabase({ url: databaseUrl });
+
+      try {
+        await seedConversation(database);
+        const fixture = await seedIntent(database, 1);
+        const [claimed] = await claimPandaDeliveryIntentBatch(database, {
+          now: new Date('2026-08-03T12:00:00.000Z'),
+          claimId: '50000000-0000-4000-8000-000000000006',
+        });
+        assert.ok(claimed);
+
+        const [progress, final] = await Promise.all([
+          applyPandaProgressIngressPayloadV1(
+            database,
+            progressPayload(fixture, 'pg_race', 'Race-safe progress.'),
+            { now: new Date('2026-08-03T12:00:01.000Z') },
+          ),
+          applyPandaReplyIngressPayloadV1(secondDatabase, {
+            version: 1,
+            kind: 'panda-chat-widget.reply',
+            correlationIds: correlationIds(fixture),
+            reply: { text: 'Race-safe final.' },
+          }, { now: new Date('2026-08-03T12:00:01.000Z') }),
+        ]);
+
+        assert.equal(final.applied, true);
+        assert.ok(progress.applied || progress.reason === 'intent_reply_state_conflict');
+        const agentMessages = await database
+          .selectFrom('messages')
+          .select(['seq', 'message_kind'])
+          .where('conversation_id', '=', ids.conversation)
+          .where('sender', '=', 'agent')
+          .orderBy('seq', 'asc')
+          .execute();
+        assert.equal(agentMessages.at(-1)?.message_kind, 'message');
+        assert.equal(agentMessages.filter((message) => message.message_kind === 'message').length, 1);
+      } finally {
+        await closeDatabase(secondDatabase);
+      }
+    });
+
+    await suite.test('concurrent visitor sends share the progress/final conversation sequence lock', async () => {
+      await migrateFresh(database);
+      await seedConversation(database);
+      await database.insertInto('allowed_domains').values({
+        widget_id: ids.widget,
+        domain: 'localhost',
+        enabled: true,
+      }).execute();
+      const crypto = createPandaConnectionCrypto(Buffer.alloc(32, 7));
+      await savePandaWidgetConnection(database, crypto, {
+        widgetId: ids.widget,
+        gatewayBaseUrl: 'https://gateway.example.com',
+        eventType: 'chat.widget.message',
+        clientId: 'widget-client',
+        clientSecret: 'widget-secret',
+      });
+      await sql`
+        create function delay_concurrent_visitor_insert() returns trigger
+        language plpgsql as $$
+        begin
+          if new.sender = 'visitor' and new.client_message_id like 'concurrent-client-%' then
+            perform pg_sleep(0.02);
+          end if;
+          return new;
+        end
+        $$
+      `.execute(database);
+      await sql`
+        create trigger delay_concurrent_visitor_insert
+          before insert on messages
+          for each row execute function delay_concurrent_visitor_insert()
+      `.execute(database);
+      const app = buildApp({
+        database,
+        pandaGateway: {
+          crypto,
+          publicAppOrigin: 'https://chat.example.com',
+          gatewayClient: {
+            acquireAccessToken: async () => ({ accessToken: 'unused', expiresIn: 300 }),
+            sendEvent: async () => ({ eventId: 'unused', replayed: false }),
+          },
+        },
+      });
+
+      try {
+        const responses = await Promise.all(Array.from({ length: 8 }, (_, index) => app.inject({
+          method: 'POST',
+          url: '/api/widgets/delivery-widget/messages',
+          headers: { origin: 'http://localhost:5173' },
+          payload: {
+            visitorSessionId: ids.session,
+            conversationId: ids.conversation,
+            clientMessageId: `concurrent-client-${index + 1}`,
+            body: `Concurrent visitor message ${index + 1}`,
+          },
+        })));
+
+        assert.deepEqual(responses.map((response) => response.statusCode), Array(8).fill(200));
+        const messages = await database
+          .selectFrom('messages')
+          .select(['seq', 'client_message_id'])
+          .where('conversation_id', '=', ids.conversation)
+          .orderBy('seq', 'asc')
+          .execute();
+        assert.deepEqual(messages.map((message) => message.seq), [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert.equal(new Set(messages.map((message) => message.client_message_id)).size, 8);
+      } finally {
+        await app.close();
+      }
+    });
+
+    await suite.test('the production progress limit is exactly 100 durable items per intent', async () => {
+      await migrateFresh(database);
+      await seedConversation(database);
+      const fixture = await seedIntent(database, 1);
+      const [claimed] = await claimPandaDeliveryIntentBatch(database, {
+        now: new Date('2026-08-03T12:00:00.000Z'),
+        claimId: '50000000-0000-4000-8000-000000000007',
+      });
+      assert.ok(claimed);
+
+      await database.insertInto('messages').values(Array.from({ length: 100 }, (_, index) => ({
+        conversation_id: ids.conversation,
+        seq: index + 2,
+        sender: 'agent',
+        message_kind: 'progress',
+        reply_to_message_id: fixture.messageId,
+        client_message_id: `panda-progress-v1:${fixture.intentId}:pg_seed-${index + 1}`,
+        body: `Progress ${index + 1}`,
+      }))).execute();
+
+      const result = await applyPandaProgressIngressPayloadV1(
+        database,
+        progressPayload(fixture, 'pg_over-limit', 'This is item 101.'),
+      );
+      assert.deepEqual(result, { applied: false, reason: 'progress_limit_reached' });
+    });
   } finally {
     await closeDatabase(database);
   }
@@ -654,6 +952,16 @@ async function columnExists(database, tableName, columnName) {
     select exists (
       select 1 from information_schema.columns
       where table_schema = 'public' and table_name = ${tableName} and column_name = ${columnName}
+    ) as exists
+  `.execute(database);
+  return result.rows[0]?.exists === true;
+}
+
+async function indexExists(database, indexName) {
+  const result = await sql`
+    select exists (
+      select 1 from pg_indexes
+      where schemaname = 'public' and indexname = ${indexName}
     ) as exists
   `.execute(database);
   return result.rows[0]?.exists === true;
@@ -750,6 +1058,26 @@ async function seedIntent(database, sequence) {
     .where('visitor_message_id', '=', messageId)
     .executeTakeFirstOrThrow();
   return { intentId: row.id, messageId, clientMessageId };
+}
+
+function correlationIds(fixture) {
+  return {
+    intentId: fixture.intentId,
+    widgetId: ids.widget,
+    conversationId: ids.conversation,
+    visitorSessionId: ids.session,
+    visitorMessageId: fixture.messageId,
+    clientMessageId: fixture.clientMessageId,
+  };
+}
+
+function progressPayload(fixture, id, text) {
+  return {
+    version: 1,
+    kind: 'panda-chat-widget.progress',
+    correlationIds: correlationIds(fixture),
+    progress: { id, text },
+  };
 }
 
 function signIdentityJwt(secret, claims) {

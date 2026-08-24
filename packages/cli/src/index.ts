@@ -1,6 +1,9 @@
+import { randomBytes as nodeRandomBytes } from 'node:crypto';
+
 export const PANDA_REPLY_KIND = 'panda-chat-widget.reply' as const;
+export const PANDA_PROGRESS_KIND = 'panda-chat-widget.progress' as const;
 export const PANDA_REPLY_TEXT_MAX_LENGTH = 16_000;
-export const PANDA_REPLY_CLI_VERSION = '0.1.0';
+export const PANDA_REPLY_CLI_VERSION = '0.2.0';
 
 const correlationIdKeys = [
   'intentId',
@@ -22,6 +25,18 @@ export type PandaReplyRequest = {
   };
 };
 
+export type PandaProgressRequest = {
+  version: 1;
+  kind: typeof PANDA_PROGRESS_KIND;
+  correlationIds: PandaReplyCorrelationIds;
+  progress: {
+    id: string;
+    text: string;
+  };
+};
+
+export type PandaAgentMessageRequest = PandaReplyRequest | PandaProgressRequest;
+
 export type PandaReplyApiSuccess = {
   accepted: true;
   replayed: boolean;
@@ -29,6 +44,8 @@ export type PandaReplyApiSuccess = {
     id: string;
     conversationId: string;
     seq: number;
+    kind: 'message' | 'progress';
+    replyToMessageId: string;
   };
 };
 
@@ -62,6 +79,10 @@ export type SendPandaReplyOptions = {
   request: PandaReplyRequest;
   maxAttempts?: number;
   timeoutMs?: number;
+};
+
+export type SendPandaProgressOptions = Omit<SendPandaReplyOptions, 'request'> & {
+  request: PandaProgressRequest;
 };
 
 export type SendPandaReplyDependencies = {
@@ -110,6 +131,31 @@ export function buildPandaReplyRequest(dispatch: unknown, replyText: string): Pa
   };
 }
 
+export function buildPandaProgressRequest(
+  dispatch: unknown,
+  progressText: string,
+  progressId: string,
+): PandaProgressRequest {
+  if (!isRecord(dispatch)) {
+    throw new Error('invalid_dispatch');
+  }
+
+  const correlationIds = parseCorrelationIds(dispatch.correlationIds);
+  const text = normalizeReplyText(progressText);
+  const id = normalizeProgressId(progressId);
+
+  if (!correlationIds) throw new Error('invalid_dispatch_correlation');
+  if (!text) throw new Error('invalid_progress_text');
+  if (!id) throw new Error('invalid_progress_id');
+
+  return {
+    version: 1,
+    kind: PANDA_PROGRESS_KIND,
+    correlationIds,
+    progress: { id, text },
+  };
+}
+
 export function parsePandaReplyRequest(value: unknown): PandaReplyRequest {
   if (!isRecord(value) || !hasOnlyKeys(value, ['version', 'kind', 'correlationIds', 'reply'])) {
     throw new Error('invalid_reply_payload');
@@ -132,6 +178,41 @@ export function parsePandaReplyRequest(value: unknown): PandaReplyRequest {
     correlationIds,
     reply: { text: reply },
   };
+}
+
+export function parsePandaProgressRequest(value: unknown): PandaProgressRequest {
+  if (!isRecord(value) || !hasOnlyKeys(value, ['version', 'kind', 'correlationIds', 'progress'])) {
+    throw new Error('invalid_progress_payload');
+  }
+
+  if (value.version !== 1 || value.kind !== PANDA_PROGRESS_KIND) {
+    throw new Error('invalid_progress_payload');
+  }
+
+  const correlationIds = parseCorrelationIds(value.correlationIds);
+  const progress = isRecord(value.progress) && hasOnlyKeys(value.progress, ['id', 'text'])
+    ? {
+        id: normalizeProgressId(value.progress.id),
+        text: normalizeReplyText(value.progress.text),
+      }
+    : null;
+
+  if (!correlationIds || !progress?.id || !progress.text) {
+    throw new Error('invalid_progress_payload');
+  }
+
+  return {
+    version: 1,
+    kind: PANDA_PROGRESS_KIND,
+    correlationIds,
+    progress: { id: progress.id, text: progress.text },
+  };
+}
+
+export function createPandaProgressId(randomBytes: () => Uint8Array = defaultRandomBytes): string {
+  const bytes = randomBytes();
+  if (bytes.length === 0) throw new Error('invalid_random_bytes');
+  return `pg_${Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
 }
 
 export function validateReplyApiUrl(value: string): string {
@@ -172,9 +253,23 @@ export async function sendPandaReply(
   options: SendPandaReplyOptions,
   dependencies: SendPandaReplyDependencies = {},
 ): Promise<SendPandaReplyResult> {
+  return sendPandaAgentMessage({ ...options, request: parsePandaReplyRequest(options.request) }, dependencies);
+}
+
+export async function sendPandaProgress(
+  options: SendPandaProgressOptions,
+  dependencies: SendPandaReplyDependencies = {},
+): Promise<SendPandaReplyResult> {
+  return sendPandaAgentMessage({ ...options, request: parsePandaProgressRequest(options.request) }, dependencies);
+}
+
+async function sendPandaAgentMessage(
+  options: Omit<SendPandaReplyOptions, 'request'> & { request: PandaAgentMessageRequest },
+  dependencies: SendPandaReplyDependencies,
+): Promise<SendPandaReplyResult> {
   const url = validateReplyApiUrl(options.url);
   const token = normalizeReplyToken(options.token);
-  const request = parsePandaReplyRequest(options.request);
+  const request = options.request;
   const maxAttempts = parseBoundedInteger(options.maxAttempts ?? 3, 1, 10, 'invalid_max_attempts');
   const timeoutMs = parseBoundedInteger(options.timeoutMs ?? 10_000, 100, 120_000, 'invalid_timeout_ms');
   const fetchReply = dependencies.fetch ?? defaultFetch;
@@ -261,6 +356,11 @@ function normalizeIdentifier(value: unknown): string | null {
   return value;
 }
 
+export function normalizeProgressId(value: unknown): string | null {
+  const id = normalizeIdentifier(value);
+  return id && /^pg_[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(id) ? id : null;
+}
+
 function normalizeReplyText(value: unknown): string | null {
   if (typeof value !== 'string') {
     return null;
@@ -298,7 +398,7 @@ function parseJsonResponse(body: string): unknown {
   }
 }
 
-function isSuccessResponse(value: unknown, request: PandaReplyRequest): value is PandaReplyApiSuccess {
+function isSuccessResponse(value: unknown, request: PandaAgentMessageRequest): value is PandaReplyApiSuccess {
   return (
     isRecord(value) &&
     value.accepted === true &&
@@ -307,7 +407,9 @@ function isSuccessResponse(value: unknown, request: PandaReplyRequest): value is
     normalizeIdentifier(value.message.id) !== null &&
     value.message.conversationId === request.correlationIds.conversationId &&
     Number.isSafeInteger(value.message.seq) &&
-    Number(value.message.seq) >= 1
+    Number(value.message.seq) >= 1 &&
+    value.message.kind === (request.kind === PANDA_PROGRESS_KIND ? 'progress' : 'message') &&
+    value.message.replyToMessageId === request.correlationIds.visitorMessageId
   );
 }
 
@@ -347,4 +449,8 @@ const defaultFetch: PandaReplyFetch = async (url, init) => fetch(url, init);
 
 function defaultSleep(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+function defaultRandomBytes(): Uint8Array {
+  return nodeRandomBytes(16);
 }

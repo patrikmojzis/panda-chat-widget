@@ -94,6 +94,8 @@ function sampleMessage(overrides = {}) {
     conversationId: overrides.conversationId ?? 'conversation-1',
     seq: overrides.seq ?? 1,
     sender: overrides.sender ?? 'visitor',
+    kind: overrides.kind ?? 'message',
+    replyToMessageId: overrides.replyToMessageId ?? null,
     clientMessageId: overrides.clientMessageId ?? null,
     body: overrides.body ?? 'Hello',
     createdAt: overrides.createdAt ?? '2026-01-01T00:00:00.000Z',
@@ -325,11 +327,28 @@ test('agent reply pending state drives the accessible SalesPanda typing bloom', 
   ]), false);
   assert.equal(isWidgetAgentReplyPending([
     sampleMessage({ id: 'visitor-1', seq: 1, sender: 'visitor' }),
+    sampleMessage({ id: 'progress-1', seq: 2, sender: 'agent', kind: 'progress', replyToMessageId: 'visitor-1' }),
+  ]), true);
+  assert.equal(isWidgetAgentReplyPending([
+    sampleMessage({ id: 'visitor-1', seq: 1, sender: 'visitor' }),
+    sampleMessage({ id: 'visitor-2', seq: 2, sender: 'visitor' }),
+    sampleMessage({ id: 'progress-1', seq: 3, sender: 'agent', kind: 'progress', replyToMessageId: 'visitor-1' }),
+    sampleMessage({ id: 'final-2', seq: 4, sender: 'agent', replyToMessageId: 'visitor-2' }),
+  ]), true);
+  assert.equal(isWidgetAgentReplyPending([
+    sampleMessage({ id: 'visitor-1', seq: 1, sender: 'visitor' }),
+    sampleMessage({ id: 'visitor-2', seq: 2, sender: 'visitor' }),
+    sampleMessage({ id: 'final-2', seq: 3, sender: 'agent', replyToMessageId: 'visitor-2' }),
+    sampleMessage({ id: 'final-1', seq: 4, sender: 'agent', replyToMessageId: 'visitor-1' }),
+  ]), false);
+  assert.equal(isWidgetAgentReplyPending([
+    sampleMessage({ id: 'visitor-1', seq: 1, sender: 'visitor' }),
     sampleMessage({ id: 'system-1', seq: 2, sender: 'system' }),
   ]), false);
 
   assert.match(appSource, /const isAgentReplyPending = isWidgetAgentReplyPending\(chatState\.messageState\.messages\);/);
   assert.match(viewSource, /showTyping \? \([\s\S]*<WidgetTypingIndicator assistantName=\{assistantName\} translations=\{translations\} \/>[\s\S]*\) : null/);
+  assert.match(viewSource, /data-kind=\{message\.kind \?\? 'message'\}/);
   assert.match(viewSource, /role="status" aria-label=\{`\$\{assistantName\} \$\{translations\.isTyping\}`\}/);
   assert.match(viewSource, /const TYPING_BLOOM_FRAMES = \['·', '•', '✦', '✶', '✹', '✺', '✹', '✶', '✦', '•'\] as const;/);
   assert.match(viewSource, /const TYPING_BLOOM_INTERVAL_MS = 120;/);

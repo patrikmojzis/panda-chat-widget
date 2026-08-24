@@ -6,14 +6,19 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
 import {
+  buildPandaProgressRequest,
   buildPandaReplyRequest,
+  createPandaProgressId,
   normalizeReplyToken,
+  PANDA_PROGRESS_KIND,
   PANDA_REPLY_CLI_VERSION,
+  parsePandaProgressRequest,
   parsePandaReplyRequest,
+  sendPandaProgress,
   sendPandaReply,
   validateReplyApiUrl,
+  type PandaAgentMessageRequest,
   type PandaReplyFetch,
-  type PandaReplyRequest,
 } from './index.js';
 
 export type CliDependencies = {
@@ -24,13 +29,17 @@ export type CliDependencies = {
   sleep?: (milliseconds: number) => Promise<void>;
   stdout?: { write(value: string): unknown };
   stderr?: { write(value: string): unknown };
+  randomBytes?: () => Uint8Array;
 };
 
-type ReplyArguments = {
+type AgentMessageCommand = 'reply' | 'progress';
+
+type AgentMessageArguments = {
   input?: string;
   dispatch?: string;
   text?: string;
   textFile?: string;
+  id?: string;
   url?: string;
   tokenFile?: string;
   maxAttempts: number;
@@ -52,20 +61,24 @@ export async function runCli(argv: readonly string[], dependencies: CliDependenc
     return 0;
   }
 
-  if (argv[0] !== 'reply') {
+  if (argv[0] !== 'reply' && argv[0] !== 'progress') {
     stderr.write(`Unknown command: ${argv[0] ?? ''}\n\n${usage()}\n`);
     return 2;
   }
 
+  const command = argv[0];
+  let progressId: string | undefined;
+
   try {
-    const args = parseReplyArguments(argv.slice(1));
-    const request = await resolveRequest(args, dependencies);
+    const args = parseAgentMessageArguments(command, argv.slice(1));
+    const request = await resolveRequest(command, args, dependencies);
+    progressId = request.kind === PANDA_PROGRESS_KIND ? request.progress.id : undefined;
     const env = dependencies.env ?? process.env;
-    const configuredUrl = args.url ?? env.PANDA_REPLY_API_URL;
+    const configuredUrl = args.url ?? env.CHAT_WIDGET_REPLY_API_URL ?? env.PANDA_REPLY_API_URL;
 
     if (args.dryRun) {
       const url = configuredUrl ? validateReplyApiUrl(configuredUrl) : null;
-      writeJson(stdout, { ok: true, dryRun: true, url, request });
+      writeJson(stdout, { ok: true, dryRun: true, url, ...(progressId ? { progressId } : {}), request });
       return 0;
     }
 
@@ -75,24 +88,25 @@ export async function runCli(argv: readonly string[], dependencies: CliDependenc
 
     const url = validateReplyApiUrl(configuredUrl);
     const token = await resolveToken(args, dependencies);
-    const result = await sendPandaReply(
-      {
-        url,
-        token,
-        request,
-        maxAttempts: args.maxAttempts,
-        timeoutMs: args.timeoutMs,
-      },
-      {
-        ...(dependencies.fetch ? { fetch: dependencies.fetch } : {}),
-        ...(dependencies.sleep ? { sleep: dependencies.sleep } : {}),
-      },
-    );
+    const sendOptions = {
+      url,
+      token,
+      maxAttempts: args.maxAttempts,
+      timeoutMs: args.timeoutMs,
+    };
+    const sendDependencies = {
+      ...(dependencies.fetch ? { fetch: dependencies.fetch } : {}),
+      ...(dependencies.sleep ? { sleep: dependencies.sleep } : {}),
+    };
+    const result = request.kind === PANDA_PROGRESS_KIND
+      ? await sendPandaProgress({ ...sendOptions, request }, sendDependencies)
+      : await sendPandaReply({ ...sendOptions, request }, sendDependencies);
 
     if (result.ok) {
       writeJson(stdout, {
         ok: true,
-        kind: 'panda-chat-widget.reply-cli',
+        kind: `panda-chat-widget.${command}-cli`,
+        ...(progressId ? { progressId } : {}),
         status: result.status,
         attempts: result.attempts,
         replayed: result.response.replayed,
@@ -103,7 +117,8 @@ export async function runCli(argv: readonly string[], dependencies: CliDependenc
 
     writeJson(stdout, {
       ok: false,
-      kind: 'panda-chat-widget.reply-cli',
+      kind: `panda-chat-widget.${command}-cli`,
+      ...(progressId ? { progressId } : {}),
       category: result.category,
       ...(result.status === undefined ? {} : { status: result.status }),
       attempts: result.attempts,
@@ -116,7 +131,8 @@ export async function runCli(argv: readonly string[], dependencies: CliDependenc
     const failure = toCliFailure(error);
     writeJson(stdout, {
       ok: false,
-      kind: 'panda-chat-widget.reply-cli',
+      kind: `panda-chat-widget.${command}-cli`,
+      ...(progressId ? { progressId } : {}),
       category: failure.exitCode === 3 ? 'configuration_error' : 'usage_error',
       reason: failure.reason,
     });
@@ -124,8 +140,11 @@ export async function runCli(argv: readonly string[], dependencies: CliDependenc
   }
 }
 
-function parseReplyArguments(argv: readonly string[]): ReplyArguments {
-  const result: ReplyArguments = { maxAttempts: 3, timeoutMs: 10_000, dryRun: false };
+function parseAgentMessageArguments(
+  command: AgentMessageCommand,
+  argv: readonly string[],
+): AgentMessageArguments {
+  const result: AgentMessageArguments = { maxAttempts: 3, timeoutMs: 10_000, dryRun: false };
 
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
@@ -144,6 +163,7 @@ function parseReplyArguments(argv: readonly string[]): ReplyArguments {
     else if (argument === '--dispatch') result.dispatch = value;
     else if (argument === '--text') result.text = value;
     else if (argument === '--text-file') result.textFile = value;
+    else if (argument === '--id') result.id = value;
     else if (argument === '--url') result.url = value;
     else if (argument === '--token-file') result.tokenFile = value;
     else if (argument === '--max-attempts') result.maxAttempts = parseInteger(value, 'invalid_max_attempts');
@@ -160,6 +180,14 @@ function parseReplyArguments(argv: readonly string[]): ReplyArguments {
     throw new CliError('choose_input_or_dispatch_with_text', 2);
   }
 
+  if (command === 'reply' && result.id !== undefined) {
+    throw new CliError('id_is_only_valid_for_progress', 2);
+  }
+
+  if (exactInput && result.id !== undefined) {
+    throw new CliError('id_requires_dispatch', 2);
+  }
+
   if (builtInput && (!result.dispatch || Number(result.text !== undefined) + Number(result.textFile !== undefined) !== 1)) {
     throw new CliError('dispatch_requires_exactly_one_text_source', 2);
   }
@@ -172,19 +200,28 @@ function parseReplyArguments(argv: readonly string[]): ReplyArguments {
   return result;
 }
 
-async function resolveRequest(args: ReplyArguments, dependencies: CliDependencies): Promise<PandaReplyRequest> {
+async function resolveRequest(
+  command: AgentMessageCommand,
+  args: AgentMessageArguments,
+  dependencies: CliDependencies,
+): Promise<PandaAgentMessageRequest> {
   if (args.input) {
-    return parsePandaReplyRequest(parseJson(await readSource(args.input, dependencies), 'invalid_input_json'));
+    const input = parseJson(await readSource(args.input, dependencies), 'invalid_input_json');
+    return command === 'progress' ? parsePandaProgressRequest(input) : parsePandaReplyRequest(input);
   }
 
   const dispatch = parseJson(await readSource(args.dispatch as string, dependencies), 'invalid_dispatch_json');
   const text = args.text ?? (await readSource(args.textFile as string, dependencies));
+  if (command === 'progress') {
+    const id = args.id ?? createPandaProgressId(dependencies.randomBytes);
+    return buildPandaProgressRequest(dispatch, text, id);
+  }
   return buildPandaReplyRequest(dispatch, text);
 }
 
-async function resolveToken(args: ReplyArguments, dependencies: CliDependencies): Promise<string> {
+async function resolveToken(args: AgentMessageArguments, dependencies: CliDependencies): Promise<string> {
   const env = dependencies.env ?? process.env;
-  const envToken = env.PANDA_REPLY_API_TOKEN;
+  const envToken = env.CHAT_WIDGET_REPLY_API_TOKEN ?? env.PANDA_REPLY_API_TOKEN;
 
   if (args.tokenFile && envToken) {
     throw new CliError('choose_token_file_or_environment', 3);
@@ -261,15 +298,18 @@ async function readAllStdin(): Promise<string> {
 function usage(): string {
   return `panda-widget ${PANDA_REPLY_CLI_VERSION}
 
-Submit a correlated agent reply to Panda Chat Widget.
+Submit correlated agent progress or a terminal reply to Panda Chat Widget.
 
 Usage:
   panda-widget reply --input <reply.json|-> [options]
   panda-widget reply --dispatch <dispatch.json|-> (--text <text> | --text-file <path|->) [options]
+  panda-widget progress --input <progress.json|-> [options]
+  panda-widget progress --dispatch <dispatch.json|-> (--text <text> | --text-file <path|->) [--id <pg_id>] [options]
 
 Options:
-  --url <url>             Reply API URL (or PANDA_REPLY_API_URL)
-  --token-file <path>     Read bearer token from a file (or PANDA_REPLY_API_TOKEN)
+  --url <url>             Reply API URL (or CHAT_WIDGET_REPLY_API_URL)
+  --token-file <path>     Read bearer token from a file (or CHAT_WIDGET_REPLY_API_TOKEN)
+  --id <pg_id>            Stable progress id; generated once when omitted
   --max-attempts <1-10>   Total attempts for transient failures (default: 3)
   --timeout-ms <ms>       Per-attempt timeout, 100-120000 (default: 10000)
   --dry-run               Validate and print the request without sending or requiring auth

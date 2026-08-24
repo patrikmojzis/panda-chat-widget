@@ -1,10 +1,10 @@
 import type { Insertable, Selectable } from 'kysely';
 
-import type { DatabaseClient, DatabaseExecutor, DatabaseSchema } from './db.ts';
+import type { DatabaseClient, DatabaseExecutor, DatabaseSchema, MessageKind } from './db.ts';
 import { getNextMessageSeq, type ConversationMessage } from './message.ts';
-import type { PandaReplyCorrelationIds } from './panda-reply-contract.ts';
+import { PANDA_PROGRESS_MAX_MESSAGES, type PandaReplyCorrelationIds } from './panda-reply-contract.ts';
 
-export type ApplyCorrelatedPandaReplyFailureReason =
+export type ApplyCorrelatedPandaAgentMessageFailureReason =
   | 'conversation_not_found'
   | 'conversation_correlation_mismatch'
   | 'intent_not_found'
@@ -14,13 +14,24 @@ export type ApplyCorrelatedPandaReplyFailureReason =
   | 'visitor_message_not_found'
   | 'visitor_message_not_visitor'
   | 'visitor_message_correlation_mismatch'
+  | 'progress_limit_reached'
   | 'idempotency_conflict'
   | 'message_insert_conflict';
 
-export type ApplyCorrelatedPandaReplyResult =
+export type ApplyCorrelatedPandaAgentMessageResult =
   | { applied: true; inserted: true; message: ConversationMessage }
   | { applied: true; inserted: false; message: ConversationMessage }
-  | { applied: false; reason: ApplyCorrelatedPandaReplyFailureReason };
+  | { applied: false; reason: ApplyCorrelatedPandaAgentMessageFailureReason };
+
+export type ApplyCorrelatedPandaReplyFailureReason = ApplyCorrelatedPandaAgentMessageFailureReason;
+export type ApplyCorrelatedPandaReplyResult = ApplyCorrelatedPandaAgentMessageResult;
+
+export type CorrelatedPandaAgentMessageInput = {
+  correlationIds: PandaReplyCorrelationIds;
+  idempotencyKey: string;
+  kind: MessageKind;
+  body: string;
+};
 
 export type CorrelatedPandaReplyInput = {
   correlationIds: PandaReplyCorrelationIds;
@@ -31,6 +42,7 @@ export type CorrelatedPandaReplyInput = {
 export type ApplyCorrelatedPandaReplyOptions = {
   now?: Date;
   lifecycle: 'local-only' | 'production';
+  progressLimit?: number;
 };
 
 type ConversationRow = Pick<
@@ -55,7 +67,15 @@ type PandaDeliveryIntentRow = Pick<
 
 type MessageRow = Pick<
   Selectable<DatabaseSchema['messages']>,
-  'id' | 'conversation_id' | 'seq' | 'sender' | 'client_message_id' | 'body' | 'created_at'
+  | 'id'
+  | 'conversation_id'
+  | 'seq'
+  | 'sender'
+  | 'message_kind'
+  | 'reply_to_message_id'
+  | 'client_message_id'
+  | 'body'
+  | 'created_at'
 >;
 
 type VisitorMessageRow = Pick<
@@ -68,6 +88,23 @@ export async function applyCorrelatedPandaReply(
   input: CorrelatedPandaReplyInput,
   options: ApplyCorrelatedPandaReplyOptions,
 ): Promise<ApplyCorrelatedPandaReplyResult> {
+  return applyCorrelatedPandaAgentMessage(
+    database,
+    {
+      correlationIds: input.correlationIds,
+      idempotencyKey: input.idempotencyKey,
+      kind: 'message',
+      body: input.replyBody,
+    },
+    options,
+  );
+}
+
+export async function applyCorrelatedPandaAgentMessage(
+  database: DatabaseClient,
+  input: CorrelatedPandaAgentMessageInput,
+  options: ApplyCorrelatedPandaReplyOptions,
+): Promise<ApplyCorrelatedPandaAgentMessageResult> {
   const now = options.now ?? new Date();
 
   try {
@@ -124,13 +161,13 @@ export async function applyCorrelatedPandaReply(
       });
 
       if (existingMessage) {
-        const replay = replayOrConflict(existingMessage, input.replyBody);
+        const replay = replayOrConflict(existingMessage, input);
 
         if (!replay.applied) {
           return replay;
         }
 
-        if (options.lifecycle === 'production' && intent.status !== 'replied') {
+        if (input.kind === 'message' && options.lifecycle === 'production' && intent.status !== 'replied') {
           await markIntentReplied(transaction, intent.id, now);
         }
 
@@ -141,15 +178,28 @@ export async function applyCorrelatedPandaReply(
         return { applied: false, reason: 'intent_reply_state_conflict' };
       }
 
-      const insertedMessage = await insertAgentReplyMessage(transaction, {
+      if (
+        input.kind === 'progress' &&
+        await hasReachedProgressLimit(
+          transaction,
+          input.correlationIds.visitorMessageId,
+          options.progressLimit ?? PANDA_PROGRESS_MAX_MESSAGES,
+        )
+      ) {
+        return { applied: false, reason: 'progress_limit_reached' };
+      }
+
+      const insertedMessage = await insertAgentMessage(transaction, {
         conversationId: input.correlationIds.conversationId,
+        replyToMessageId: input.correlationIds.visitorMessageId,
         clientMessageId: input.idempotencyKey,
-        body: input.replyBody,
+        kind: input.kind,
+        body: input.body,
         now,
       });
 
       if (insertedMessage) {
-        if (options.lifecycle === 'production') {
+        if (input.kind === 'message' && options.lifecycle === 'production') {
           await markIntentReplied(transaction, intent.id, now);
         }
 
@@ -162,9 +212,9 @@ export async function applyCorrelatedPandaReply(
       });
 
       if (replayedMessage) {
-        const replay = replayOrConflict(replayedMessage, input.replyBody);
+        const replay = replayOrConflict(replayedMessage, input);
 
-        if (replay.applied && options.lifecycle === 'production') {
+        if (replay.applied && input.kind === 'message' && options.lifecycle === 'production') {
           await markIntentReplied(transaction, intent.id, now);
         }
 
@@ -264,7 +314,17 @@ async function findMessageByClientMessageId(
 ): Promise<ConversationMessage | null> {
   const row = (await database
     .selectFrom('messages')
-    .select(['id', 'conversation_id', 'seq', 'sender', 'client_message_id', 'body', 'created_at'])
+    .select([
+      'id',
+      'conversation_id',
+      'seq',
+      'sender',
+      'message_kind',
+      'reply_to_message_id',
+      'client_message_id',
+      'body',
+      'created_at',
+    ])
     .where('conversation_id', '=', input.conversationId)
     .where('client_message_id', '=', input.clientMessageId)
     .executeTakeFirst()) as MessageRow | undefined;
@@ -272,15 +332,24 @@ async function findMessageByClientMessageId(
   return row ? toConversationMessage(row) : null;
 }
 
-async function insertAgentReplyMessage(
+async function insertAgentMessage(
   database: DatabaseExecutor,
-  input: { conversationId: string; clientMessageId: string; body: string; now: Date },
+  input: {
+    conversationId: string;
+    replyToMessageId: string;
+    clientMessageId: string;
+    kind: MessageKind;
+    body: string;
+    now: Date;
+  },
 ): Promise<ConversationMessage | null> {
   const seq = await getNextMessageSeq(database, input.conversationId);
   const values = {
     conversation_id: input.conversationId,
     seq,
     sender: 'agent',
+    message_kind: input.kind,
+    reply_to_message_id: input.replyToMessageId,
     client_message_id: input.clientMessageId,
     body: input.body,
     created_at: input.now,
@@ -295,7 +364,17 @@ async function insertAgentReplyMessage(
         .where('client_message_id', 'is not', null)
         .doNothing(),
     )
-    .returning(['id', 'conversation_id', 'seq', 'sender', 'client_message_id', 'body', 'created_at'])
+    .returning([
+      'id',
+      'conversation_id',
+      'seq',
+      'sender',
+      'message_kind',
+      'reply_to_message_id',
+      'client_message_id',
+      'body',
+      'created_at',
+    ])
     .executeTakeFirst()) as MessageRow | undefined;
 
   return row ? toConversationMessage(row) : null;
@@ -323,13 +402,34 @@ async function markIntentReplied(database: DatabaseExecutor, intentId: string, n
 
 function replayOrConflict(
   message: ConversationMessage,
-  replyBody: string,
+  input: CorrelatedPandaAgentMessageInput,
 ): { applied: true; inserted: false; message: ConversationMessage } | { applied: false; reason: 'idempotency_conflict' } {
-  if (message.sender === 'agent' && message.body === replyBody) {
+  if (
+    message.sender === 'agent' &&
+    message.kind === input.kind &&
+    message.replyToMessageId === input.correlationIds.visitorMessageId &&
+    message.body === input.body
+  ) {
     return { applied: true, inserted: false, message };
   }
 
   return { applied: false, reason: 'idempotency_conflict' };
+}
+
+async function hasReachedProgressLimit(
+  database: DatabaseExecutor,
+  visitorMessageId: string,
+  progressLimit: number,
+): Promise<boolean> {
+  const rows = await database
+    .selectFrom('messages')
+    .select('id')
+    .where('reply_to_message_id', '=', visitorMessageId)
+    .where('message_kind', '=', 'progress')
+    .limit(progressLimit)
+    .execute();
+
+  return rows.length >= progressLimit;
 }
 
 function intentMatchesCorrelationIds(intent: PandaDeliveryIntentRow, correlationIds: PandaReplyCorrelationIds): boolean {
@@ -348,6 +448,8 @@ function toConversationMessage(row: MessageRow): ConversationMessage {
     conversationId: row.conversation_id,
     seq: row.seq,
     sender: row.sender,
+    kind: row.message_kind,
+    replyToMessageId: row.reply_to_message_id,
     clientMessageId: row.client_message_id,
     body: row.body,
     createdAt: row.created_at,

@@ -17,3 +17,4 @@ Current migrations:
 - `0011_panda_gateway_mtls_credentials.ts` adds encrypted, staged per-widget Gateway client certificates with one active and one pending identity.
 - `0012_widget_authenticated_identity.ts` adds per-widget auth policy, encrypted identity-provider secrets, authenticated visitors, and account-bound visitor sessions.
 - `0013_widget_design_customization.ts` adds visitor-widget locale selection and consistent nullable storage for normalized assistant avatars.
+- `0014_correlated_progress_messages.ts` adds durable correlated agent progress messages and backfills terminal reply correlation metadata.

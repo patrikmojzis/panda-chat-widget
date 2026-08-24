@@ -3,9 +3,13 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import {
+  buildPandaProgressRequest,
   buildPandaReplyRequest,
+  createPandaProgressId,
   PANDA_REPLY_CLI_VERSION,
+  parsePandaProgressRequest,
   parsePandaReplyRequest,
+  sendPandaProgress,
   sendPandaReply,
   validateReplyApiUrl,
 } from '../dist/index.js';
@@ -16,6 +20,23 @@ const API_URL = 'https://chat.example.com/api/integrations/panda/v1/replies';
 
 test('builds the exact production V1 reply from a dispatch correlation object', () => {
   assert.deepEqual(buildPandaReplyRequest(validDispatch(), '  Hello from an agent.  '), validRequest());
+});
+
+test('builds and parses the exact production V1 progress request', () => {
+  assert.deepEqual(
+    buildPandaProgressRequest(validDispatch(), '  Checking the dashboard.  ', 'pg_dashboard-1'),
+    validProgressRequest(),
+  );
+  assert.deepEqual(parsePandaProgressRequest(validProgressRequest()), validProgressRequest());
+  for (const invalid of [
+    { ...validProgressRequest(), extra: true },
+    { ...validProgressRequest(), kind: 'panda-chat-widget.reply' },
+    { ...validProgressRequest(), progress: { id: 'progress-1', text: 'Checking.' } },
+    { ...validProgressRequest(), progress: { ...validProgressRequest().progress, extra: true } },
+  ]) {
+    assert.throws(() => parsePandaProgressRequest(invalid), { message: 'invalid_progress_payload' });
+  }
+  assert.equal(createPandaProgressId(() => Uint8Array.from([0, 15, 255])), 'pg_000fff');
 });
 
 test('exact payload parser rejects unknown fields and malformed correlation', () => {
@@ -66,6 +87,23 @@ test('sends bearer auth and returns a new accepted reply', async () => {
   assert.equal(calls[0].init.headers.authorization, `Bearer ${TOKEN}`);
   assert.equal(calls[0].init.redirect, 'error');
   assert.deepEqual(JSON.parse(calls[0].init.body), validRequest());
+});
+
+test('sends progress with the same auth, URL policy, and structured response contract', async () => {
+  const calls = [];
+  const result = await sendPandaProgress(
+    { url: API_URL, token: TOKEN, request: validProgressRequest() },
+    {
+      fetch: async (url, init) => {
+        calls.push({ url, init });
+        return jsonResponse(201, successResponse(false, 'progress'));
+      },
+    },
+  );
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(JSON.parse(calls[0].init.body), validProgressRequest());
+  assert.equal(calls[0].init.headers.authorization, `Bearer ${TOKEN}`);
 });
 
 test('retries transient responses and honors a bounded Retry-After header', async () => {
@@ -148,13 +186,13 @@ test('redacts a token echoed by an untrusted API error response', async () => {
   assert.equal(result.reason, 'bad token [REDACTED]');
 });
 
-test('CLI builds from a dispatch, reads auth from the environment, and emits structured success JSON', async () => {
+test('CLI builds from a dispatch, reads Panda-safe auth environment variables, and emits structured success JSON', async () => {
   const output = captureStream();
   let authorization = '';
   const exitCode = await runCli(
     ['reply', '--dispatch', 'dispatch.json', '--text-file', 'reply.md'],
     {
-      env: { PANDA_REPLY_API_URL: API_URL, PANDA_REPLY_API_TOKEN: TOKEN },
+      env: { CHAT_WIDGET_REPLY_API_URL: API_URL, CHAT_WIDGET_REPLY_API_TOKEN: TOKEN },
       readFile: async (path) => (path === 'dispatch.json' ? JSON.stringify(validDispatch()) : 'Hello from an agent.'),
       fetch: async (_url, init) => {
         authorization = init.headers.authorization;
@@ -175,6 +213,118 @@ test('CLI builds from a dispatch, reads auth from the environment, and emits str
     replayed: false,
     message: successResponse(false).message,
   });
+});
+
+test('CLI generates one progress id per invocation and reuses it across HTTP retries', async () => {
+  const output = captureStream();
+  const requests = [];
+  let attempts = 0;
+  const exitCode = await runCli(
+    ['progress', '--dispatch', 'dispatch.json', '--text', 'Checking the dashboard.'],
+    {
+      env: { CHAT_WIDGET_REPLY_API_URL: API_URL, CHAT_WIDGET_REPLY_API_TOKEN: TOKEN },
+      randomBytes: () => Uint8Array.from([1, 2, 3, 4]),
+      readFile: async () => JSON.stringify(validDispatch()),
+      fetch: async (_url, init) => {
+        requests.push(JSON.parse(init.body));
+        attempts += 1;
+        return attempts === 1
+          ? jsonResponse(503, { error: 'internal_server_error' })
+          : jsonResponse(201, successResponse(false, 'progress'));
+      },
+      sleep: async () => undefined,
+      stdout: output,
+      stderr: captureStream(),
+    },
+  );
+
+  assert.equal(exitCode, 0);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].progress.id, 'pg_01020304');
+  assert.equal(requests[1].progress.id, 'pg_01020304');
+  assert.deepEqual(JSON.parse(output.value), {
+    ok: true,
+    kind: 'panda-chat-widget.progress-cli',
+    progressId: 'pg_01020304',
+    status: 201,
+    attempts: 2,
+    replayed: false,
+    message: successResponse(false, 'progress').message,
+  });
+});
+
+test('CLI supports exact and overridden progress ids, including dry-run and failure output', async () => {
+  const dryRun = captureStream();
+  const dryRunExit = await runCli(
+    ['progress', '--dispatch', 'dispatch.json', '--text-file', 'progress.md', '--id', 'pg_manual-1', '--dry-run'],
+    {
+      env: {},
+      readFile: async (path) => path === 'dispatch.json' ? JSON.stringify(validDispatch()) : 'Checking the dashboard.',
+      stdout: dryRun,
+      stderr: captureStream(),
+    },
+  );
+  assert.equal(dryRunExit, 0);
+  assert.equal(JSON.parse(dryRun.value).progressId, 'pg_manual-1');
+  assert.deepEqual(JSON.parse(dryRun.value).request, {
+    ...validProgressRequest(),
+    progress: { ...validProgressRequest().progress, id: 'pg_manual-1' },
+  });
+
+  const failed = captureStream();
+  const failureExit = await runCli(['progress', '--input', 'progress.json'], {
+    env: { CHAT_WIDGET_REPLY_API_URL: API_URL, CHAT_WIDGET_REPLY_API_TOKEN: TOKEN },
+    readFile: async () => JSON.stringify(validProgressRequest()),
+    fetch: async () => jsonResponse(409, { error: 'reply_conflict', reason: 'intent_reply_state_conflict' }),
+    stdout: failed,
+    stderr: captureStream(),
+  });
+  assert.equal(failureExit, 4);
+  assert.equal(JSON.parse(failed.value).progressId, 'pg_dashboard-1');
+  assert.equal(JSON.parse(failed.value).reason, 'intent_reply_state_conflict');
+});
+
+test('CLI keeps legacy PANDA_REPLY_API environment aliases working', async () => {
+  const output = captureStream();
+  let authorization = '';
+  const exitCode = await runCli(['reply', '--input', 'reply.json'], {
+    env: { PANDA_REPLY_API_URL: API_URL, PANDA_REPLY_API_TOKEN: TOKEN },
+    readFile: async () => JSON.stringify(validRequest()),
+    fetch: async (_url, init) => {
+      authorization = init.headers.authorization;
+      return jsonResponse(201, successResponse(false));
+    },
+    stdout: output,
+    stderr: captureStream(),
+  });
+
+  assert.equal(exitCode, 0);
+  assert.equal(authorization, `Bearer ${TOKEN}`);
+});
+
+test('configured CLI URL wins and dispatch JSON cannot redirect progress delivery', async () => {
+  const explicitUrl = 'https://explicit.example.com/api/integrations/panda/v1/replies';
+  let requestedUrl = '';
+  const exitCode = await runCli(
+    ['progress', '--dispatch', 'dispatch.json', '--text', 'Checking.', '--id', 'pg_safe', '--url', explicitUrl],
+    {
+      env: { CHAT_WIDGET_REPLY_API_URL: 'https://environment.example.com/replies', CHAT_WIDGET_REPLY_API_TOKEN: TOKEN },
+      readFile: async () => JSON.stringify({
+        ...validDispatch(),
+        reply: { url: 'https://attacker.example.com/replies' },
+        progress: { url: 'https://attacker.example.com/progress' },
+      }),
+      fetch: async (url) => {
+        requestedUrl = url;
+        return jsonResponse(201, successResponse(false, 'progress'));
+      },
+      stdout: captureStream(),
+      stderr: captureStream(),
+    },
+  );
+
+  assert.equal(exitCode, 0);
+  assert.equal(requestedUrl, explicitUrl);
 });
 
 test('CLI dry-run validates stdin without requiring auth or making a request', async () => {
@@ -255,7 +405,7 @@ test('package remains publishable and runtime-dependency free', async () => {
   assert.equal(packageJson.engines.node, '>=22.0.0');
   assert.equal(packageJson.license, 'Apache-2.0');
   assert.deepEqual(packageJson.dependencies, undefined);
-  assert.equal(packageJson.bin['panda-widget'], './dist/cli.js');
+  assert.equal(packageJson.bin['panda-widget'], 'dist/cli.js');
   assert.deepEqual(packageJson.files, ['dist', 'README.md', 'LICENSE', 'NOTICE']);
 });
 
@@ -284,11 +434,26 @@ function validRequest() {
   };
 }
 
-function successResponse(replayed) {
+function validProgressRequest() {
+  return {
+    version: 1,
+    kind: 'panda-chat-widget.progress',
+    correlationIds: validRequest().correlationIds,
+    progress: { id: 'pg_dashboard-1', text: 'Checking the dashboard.' },
+  };
+}
+
+function successResponse(replayed, kind = 'message') {
   return {
     accepted: true,
     replayed,
-    message: { id: 'message-1', conversationId: 'conversation-1', seq: 2 },
+    message: {
+      id: 'message-1',
+      conversationId: 'conversation-1',
+      seq: 2,
+      kind,
+      replyToMessageId: 'visitor-message-1',
+    },
   };
 }
 

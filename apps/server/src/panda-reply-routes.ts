@@ -3,10 +3,10 @@ import type { FastifyInstance } from 'fastify';
 import type { DatabaseClient } from './db.ts';
 import type { ConversationMessageEventEmitter } from './message-events.ts';
 import { authenticatePandaReplyRequest } from './panda-reply-auth.ts';
-import { parsePandaReplyIngressPayloadV1 } from './panda-reply-contract.ts';
+import { parsePandaAgentMessageIngressPayloadV1 } from './panda-reply-contract.ts';
 import {
-  applyPandaReplyIngressPayloadV1,
-  type ApplyPandaReplyIngressPayloadV1Result,
+  applyPandaAgentMessageIngressPayloadV1,
+  type ApplyPandaAgentMessageIngressPayloadV1Result,
 } from './panda-reply-ingress.ts';
 import { safeErrorForLog } from './server-logging.ts';
 
@@ -16,7 +16,7 @@ export const PANDA_REPLY_INGRESS_BODY_LIMIT = 32 * 1024;
 export type PandaReplyRouteOptions = {
   database: DatabaseClient;
   messageEvents: ConversationMessageEventEmitter;
-  applyReply?: (database: DatabaseClient, payload: unknown) => Promise<ApplyPandaReplyIngressPayloadV1Result>;
+  applyReply?: (database: DatabaseClient, payload: unknown) => Promise<ApplyPandaAgentMessageIngressPayloadV1Result>;
   authenticate?: typeof authenticatePandaReplyRequest;
 };
 
@@ -27,6 +27,8 @@ type PandaReplySuccessResponse = {
     id: string;
     conversationId: string;
     seq: number;
+    kind: 'message' | 'progress';
+    replyToMessageId: string | null;
   };
 };
 
@@ -41,7 +43,7 @@ type PandaReplyRoute = {
 };
 
 export function registerPandaReplyRoutes(app: FastifyInstance, options: PandaReplyRouteOptions): void {
-  const applyReply = options.applyReply ?? applyPandaReplyIngressPayloadV1;
+  const applyReply = options.applyReply ?? applyPandaAgentMessageIngressPayloadV1;
   const authenticate = options.authenticate ?? authenticatePandaReplyRequest;
   const authorizedWidgets = new WeakMap<object, string>();
 
@@ -72,7 +74,7 @@ export function registerPandaReplyRoutes(app: FastifyInstance, options: PandaRep
       },
     },
     async (request, reply) => {
-      const parsed = parsePandaReplyIngressPayloadV1(request.body);
+      const parsed = parsePandaAgentMessageIngressPayloadV1(request.body);
       if (parsed.valid && parsed.payload.correlationIds.widgetId !== authorizedWidgets.get(request)) {
         return reply.status(403).send({ error: 'forbidden', reason: 'widget_mismatch' });
       }
@@ -94,6 +96,8 @@ export function registerPandaReplyRoutes(app: FastifyInstance, options: PandaRep
           id: result.message.id,
           conversationId: result.message.conversationId,
           seq: result.message.seq,
+          kind: result.message.kind,
+          replyToMessageId: result.message.replyToMessageId,
         },
       });
     },

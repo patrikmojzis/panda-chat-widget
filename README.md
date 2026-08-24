@@ -1,6 +1,6 @@
 # Panda Chat Widget
 
-Embeddable multi-tenant chat widget with a protected owner console, durable PostgreSQL message ledger, Panda Gateway delivery, SSE updates, and a standalone reply CLI.
+Embeddable multi-tenant chat widget with a protected owner console, durable PostgreSQL message ledger, Panda Gateway delivery, SSE updates, and a standalone agent-message CLI.
 
 Each widget connects to its owner’s Panda Gateway. Gateway URLs, event types, and OAuth credentials are configured per widget in the dashboard; they are never global deployment routing settings.
 
@@ -26,7 +26,7 @@ pnpm check
 | `apps/widget-ui` | React iframe widget UI. |
 | `packages/loader` | Host-page loader and lifecycle API. |
 | `packages/shared` | Shared browser/widget protocol and visitor identity contracts. |
-| `packages/cli` | Installable dependency-free reply client for any agent or automation. |
+| `packages/cli` | Installable dependency-free progress/reply client for any agent or automation. |
 | `examples/basic-html` | Clickable local reference host. |
 
 ## Embed
@@ -78,14 +78,37 @@ Rotation keeps the active identity in service while creating a pending one. Trus
 
 The platform creates a unique ECDSA P-256 CA and client certificate for every identity. The CA certificate, client chain, and PKCS#8 client key share one AES-256-GCM envelope bound to the widget and credential IDs. The private key is never shown, downloaded, or accepted as input. The same `PANDA_GATEWAY_CREDENTIALS_MASTER_KEY` protects OAuth secrets and mTLS material, so back up that key separately from PostgreSQL. Full Caddy, Nginx, Tailscale, rotation, and recovery guidance is in [`docs/deployment.md`](docs/deployment.md).
 
-## Reply API and CLI
+## Progress/reply API and CLI
 
-Agents submit one correlated reply to:
+Agents submit durable correlated progress and one implicit terminal reply to the same authenticated endpoint:
 
 ```text
 POST /api/integrations/panda/v1/replies
 Authorization: Bearer <per-widget reply token>
 ```
+
+```json
+{
+  "version": 1,
+  "kind": "panda-chat-widget.progress",
+  "correlationIds": {
+    "intentId": "...",
+    "widgetId": "...",
+    "conversationId": "...",
+    "visitorSessionId": "...",
+    "visitorMessageId": "...",
+    "clientMessageId": "..."
+  },
+  "progress": {
+    "id": "pg_dashboard-1",
+    "text": "I found the dashboard; checking the underlying records now."
+  }
+}
+```
+
+Progress is a normal durable Markdown assistant message. It survives history reload and keeps the typing bloom active. Each intent accepts at most 100 progress items; `panda-progress-v1:<intentId>:<progressId>` makes exact retries safe and rejects reuse of an ID with different text.
+
+The existing reply payload remains the terminal action—there is deliberately no `final` flag:
 
 ```json
 {
@@ -103,14 +126,15 @@ Authorization: Bearer <per-widget reply token>
 }
 ```
 
-The token authorizes exactly one widget. The server validates all six IDs, inserts or idempotently replays one agent message, marks the intent replied, and wakes the message stream.
+The token authorizes exactly one widget. The server validates all six IDs for both actions. Progress never completes the intent; the terminal reply marks it replied. New progress is then rejected, while exact replays of already accepted progress remain safe.
 
 Install the standalone Node 22+ CLI anywhere:
 
 ```sh
 npm install --global @panda-chat-widget/cli
-export PANDA_REPLY_API_URL='https://chat.example.com/api/integrations/panda/v1/replies'
-export PANDA_REPLY_API_TOKEN='pcwr_replace-with-the-one-time-widget-token'
+export CHAT_WIDGET_REPLY_API_URL='https://chat.example.com/api/integrations/panda/v1/replies'
+export CHAT_WIDGET_REPLY_API_TOKEN='pcwr_replace-with-the-one-time-widget-token'
+panda-widget progress --dispatch visitor-dispatch.json --text 'Checking the dashboard now.'
 panda-widget reply --dispatch visitor-dispatch.json --text-file reply.md
 ```
 
@@ -140,7 +164,7 @@ Common commands:
 | `pnpm start` | Run the compiled server. |
 | `pnpm --filter @panda-chat-widget/server db:migrate` | Apply PostgreSQL migrations. |
 | `pnpm --filter @panda-chat-widget/server db:seed` | Seed the local demo site/widget/domains. |
-| `pnpm --filter @panda-chat-widget/cli check` | Validate the standalone reply CLI. |
+| `pnpm --filter @panda-chat-widget/cli check` | Validate the standalone progress/reply CLI. |
 
 ## Server environment
 

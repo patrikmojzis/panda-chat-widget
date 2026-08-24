@@ -6,7 +6,7 @@ import { buildApp } from './app.ts';
 import { createPandaConnectionCrypto } from './panda-connection-crypto.ts';
 import { createPandaMtlsCertificateIssuer } from './panda-mtls-certificate.ts';
 import { createConversationMessageEventEmitter } from './message-events.ts';
-import type { ConversationStatus, DatabaseClient, MessageSender, PandaDeliveryIntentStatus } from './db.ts';
+import type { ConversationStatus, DatabaseClient, MessageKind, MessageSender, PandaDeliveryIntentStatus } from './db.ts';
 import type { AllowedDomainRecord } from './origin-domain.ts';
 import type { PublicWriteRateLimitInput } from './rate-limit.ts';
 import { DEMO_SEED_DATA } from './seed-data.ts';
@@ -38,6 +38,8 @@ type StoredMessage = {
   conversation_id: string;
   seq: number;
   sender: MessageSender;
+  message_kind: MessageKind;
+  reply_to_message_id: string | null;
   client_message_id: string | null;
   body: string;
   created_at: Date;
@@ -103,6 +105,7 @@ type FakeDatabase = {
   enabledDomainFilters: boolean[];
   visitorSessionLookups: Array<{ id: string; widgetId: string }>;
   conversationLookups: Array<{ id: string; widgetId: string; visitorSessionId: string }>;
+  conversationLockLookups: Array<{ id: string; widgetId: string; visitorSessionId: string }>;
   messageSeqLookups: string[];
   messageClientMessageLookups: Array<{ conversationId: string; clientMessageId: string }>;
   messageReadLookups: Array<{ conversationId: string; afterSeq?: number }>;
@@ -154,6 +157,7 @@ function createFakeDatabase(options: FakeDatabaseOptions = {}): FakeDatabase {
   const enabledDomainFilters: boolean[] = [];
   const visitorSessionLookups: Array<{ id: string; widgetId: string }> = [];
   const conversationLookups: Array<{ id: string; widgetId: string; visitorSessionId: string }> = [];
+  const conversationLockLookups: Array<{ id: string; widgetId: string; visitorSessionId: string }> = [];
   const messageSeqLookups: string[] = [];
   const messageClientMessageLookups: Array<{ conversationId: string; clientMessageId: string }> = [];
   const messageReadLookups: Array<{ conversationId: string; afterSeq?: number }> = [];
@@ -244,6 +248,7 @@ function createFakeDatabase(options: FakeDatabaseOptions = {}): FakeDatabase {
     let id: string | undefined;
     let widgetId: string | undefined;
     let visitorSessionId: string | undefined;
+    let forUpdate = false;
 
     const query = {
       select: () => query,
@@ -262,12 +267,17 @@ function createFakeDatabase(options: FakeDatabaseOptions = {}): FakeDatabase {
 
         return query;
       },
+      forUpdate: () => {
+        forUpdate = true;
+        return query;
+      },
       executeTakeFirst: async () => {
         if (!id || !widgetId || !visitorSessionId) {
           throw new Error('missing conversation ownership filters');
         }
 
         conversationLookups.push({ id, widgetId, visitorSessionId });
+        if (forUpdate) conversationLockLookups.push({ id, widgetId, visitorSessionId });
         const conversation = conversations.find(
           (row) =>
             row.id === id && row.widget_id === widgetId && row.visitor_session_id === visitorSessionId,
@@ -632,6 +642,7 @@ function createFakeDatabase(options: FakeDatabaseOptions = {}): FakeDatabase {
     enabledDomainFilters,
     visitorSessionLookups,
     conversationLookups,
+    conversationLockLookups,
     messageSeqLookups,
     messageClientMessageLookups,
     messageReadLookups,
@@ -783,6 +794,8 @@ test('POST /api/widgets/:publicKey/messages stores one visitor message and queue
       conversationId: CONVERSATION_ID_A,
       seq: 2,
       sender: 'visitor',
+      kind: 'message',
+      replyToMessageId: null,
       clientMessageId: 'client-message-1',
       body: 'Hello from visitor',
       createdAt: '<iso-date>',
@@ -792,6 +805,10 @@ test('POST /api/widgets/:publicKey/messages stores one visitor message and queue
     assert.deepEqual(fake.enabledDomainFilters, [true]);
     assert.deepEqual(fake.visitorSessionLookups, [{ id: VISITOR_SESSION_ID_A, widgetId: 'widget-id' }]);
     assert.deepEqual(fake.conversationLookups, [
+      { id: CONVERSATION_ID_A, widgetId: 'widget-id', visitorSessionId: VISITOR_SESSION_ID_A },
+      { id: CONVERSATION_ID_A, widgetId: 'widget-id', visitorSessionId: VISITOR_SESSION_ID_A },
+    ]);
+    assert.deepEqual(fake.conversationLockLookups, [
       { id: CONVERSATION_ID_A, widgetId: 'widget-id', visitorSessionId: VISITOR_SESSION_ID_A },
     ]);
     assert.deepEqual(fake.messageClientMessageLookups, [
@@ -1147,6 +1164,8 @@ test('POST /api/widgets/:publicKey/messages replays concurrent duplicate visitor
       conversationId: CONVERSATION_ID_A,
       seq: 1,
       sender: 'visitor',
+      kind: 'message',
+      replyToMessageId: null,
       clientMessageId: 'client-message-1',
       body: 'Original body',
       createdAt: '<iso-date>',
@@ -1352,10 +1371,25 @@ test('GET /api/widgets/:publicKey/messages returns the accepted visitor message 
 test('GET /api/widgets/:publicKey/messages returns conversation messages in seq order', async () => {
   const fake = createEnabledFakeDatabase({
     messages: [
-      messageRow({ id: 'message-3', conversationId: CONVERSATION_ID_A, seq: 3, body: 'Third' }),
+      messageRow({
+        id: 'message-3',
+        conversationId: CONVERSATION_ID_A,
+        seq: 3,
+        sender: 'agent',
+        replyToMessageId: 'message-1',
+        body: 'Third',
+      }),
       messageRow({ id: 'other-message-1', conversationId: CONVERSATION_ID_B, seq: 1, body: 'Other' }),
       messageRow({ id: 'message-1', conversationId: CONVERSATION_ID_A, seq: 1, body: 'First' }),
-      messageRow({ id: 'message-2', conversationId: CONVERSATION_ID_A, seq: 2, body: 'Second' }),
+      messageRow({
+        id: 'message-2',
+        conversationId: CONVERSATION_ID_A,
+        seq: 2,
+        sender: 'agent',
+        kind: 'progress',
+        replyToMessageId: 'message-1',
+        body: 'Second',
+      }),
     ],
   });
   const app = buildMessageApp(fake);
@@ -1371,16 +1405,25 @@ test('GET /api/widgets/:publicKey/messages returns conversation messages in seq 
 
     assert.equal(response.statusCode, 200);
     assert.deepEqual(
-      body.messages.map((message: { id: string; seq: number; body: string; createdAt: string }) => ({
+      body.messages.map((message: {
+        id: string;
+        seq: number;
+        body: string;
+        kind: string;
+        replyToMessageId: string | null;
+        createdAt: string;
+      }) => ({
         id: message.id,
         seq: message.seq,
         body: message.body,
+        kind: message.kind,
+        replyToMessageId: message.replyToMessageId,
         createdAtType: typeof message.createdAt,
       })),
       [
-        { id: 'message-1', seq: 1, body: 'First', createdAtType: 'string' },
-        { id: 'message-2', seq: 2, body: 'Second', createdAtType: 'string' },
-        { id: 'message-3', seq: 3, body: 'Third', createdAtType: 'string' },
+        { id: 'message-1', seq: 1, body: 'First', kind: 'message', replyToMessageId: null, createdAtType: 'string' },
+        { id: 'message-2', seq: 2, body: 'Second', kind: 'progress', replyToMessageId: 'message-1', createdAtType: 'string' },
+        { id: 'message-3', seq: 3, body: 'Third', kind: 'message', replyToMessageId: 'message-1', createdAtType: 'string' },
       ],
     );
     assert.deepEqual(fake.visitorSessionLookups, [{ id: VISITOR_SESSION_ID_A, widgetId: 'widget-id' }]);
@@ -2025,6 +2068,8 @@ type MessageRowInput = {
   conversationId: string;
   seq: number;
   sender?: MessageSender;
+  kind?: MessageKind;
+  replyToMessageId?: string | null;
   clientMessageId?: string | null;
   body?: string;
   createdAt?: Date;
@@ -2036,6 +2081,8 @@ function messageRow(input: MessageRowInput): StoredMessage {
     conversation_id: input.conversationId,
     seq: input.seq,
     sender: input.sender ?? 'visitor',
+    message_kind: input.kind ?? 'message',
+    reply_to_message_id: input.replyToMessageId ?? null,
     client_message_id: input.clientMessageId ?? `client-${input.id}`,
     body: input.body ?? input.id,
     created_at: input.createdAt ?? FIRST_CREATED_AT,

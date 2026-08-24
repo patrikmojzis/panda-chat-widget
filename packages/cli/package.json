@@ -1,14 +1,14 @@
 {
   "name": "@panda-chat-widget/cli",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "Apache-2.0",
   "type": "module",
-  "description": "Standalone CLI for submitting correlated agent replies to Panda Chat Widget.",
+  "description": "Standalone CLI for submitting correlated agent progress and replies to Panda Chat Widget.",
   "engines": {
     "node": ">=22.0.0"
   },
   "bin": {
-    "panda-widget": "./dist/cli.js"
+    "panda-widget": "dist/cli.js"
   },
   "exports": {
     ".": {

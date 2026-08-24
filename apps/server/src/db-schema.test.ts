@@ -53,6 +53,8 @@ test('message inserts support ordering and visitor idempotency', () => {
     conversation_id: 'conversation-id',
     seq: 2,
     sender: 'agent',
+    message_kind: 'progress',
+    reply_to_message_id: 'visitor-message-id',
     client_message_id: null,
     body: 'Hi',
   } satisfies Insertable<DatabaseSchema['messages']>;
@@ -61,6 +63,8 @@ test('message inserts support ordering and visitor idempotency', () => {
   assert.equal(visitorMessage.sender, 'visitor');
   assert.equal(visitorMessage.client_message_id, 'client-message-id');
   assert.equal(agentMessage.sender, 'agent');
+  assert.equal(agentMessage.message_kind, 'progress');
+  assert.equal(agentMessage.reply_to_message_id, 'visitor-message-id');
 });
 
 

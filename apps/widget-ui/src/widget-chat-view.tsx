@@ -86,7 +86,12 @@ export function WidgetMessageList({
   return (
     <ol className="widget-chat__message-list">
       {messages.map((message) => (
-        <li key={message.id} className="widget-chat__message" data-sender={message.sender}>
+        <li
+          key={message.id}
+          className="widget-chat__message"
+          data-sender={message.sender}
+          data-kind={message.kind ?? 'message'}
+        >
           <span className="sr-only">{message.sender === 'visitor' ? translations.you : assistantName}: </span>
           <div className="widget-chat__message-content">
             <Markdown components={markdownComponents} skipHtml>{message.body}</Markdown>

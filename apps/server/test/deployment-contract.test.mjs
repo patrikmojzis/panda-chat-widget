@@ -35,7 +35,10 @@ test('production example keeps secrets out of compose and documents explicit ope
   assert.match(deployment, /\/readyz/);
   assert.match(deployment, /shutdown stops the worker/);
   assert.match(deployment, /api\/integrations\/panda\/v1\/replies/);
-  assert.match(deployment, /PANDA_REPLY_API_TOKEN/);
+  assert.match(deployment, /CHAT_WIDGET_REPLY_API_TOKEN/);
   assert.match(deployment, /PANDA_GATEWAY_CREDENTIALS_MASTER_KEY/);
   assert.match(deployment, /panda-widget reply/);
+  assert.match(deployment, /panda-widget progress/);
+  assert.match(deployment, /CLI `0\.2\.0`/);
+  assert.match(deployment, /Migrating `0014` down keeps message bodies but discards their progress kind and reply correlation/);
 });

@@ -110,25 +110,34 @@ Back up PostgreSQL and `PANDA_GATEWAY_CREDENTIALS_MASTER_KEY` as separate protec
 
 If the master key is lost, its ciphertext cannot be recovered. Configure a new key, have every owner re-enter the widget OAuth secret, disable the unreadable mTLS identity, then run a fresh mTLS setup and replace the proxy CA file. There is no private-key export or recovery bypass.
 
-## Reply clients
+## Progress and reply clients
 
 The dashboard shows the exact reply URL and the one-time widget token. Configure the agent host:
 
 ```sh
-export PANDA_REPLY_API_URL='https://chat.example.com/api/integrations/panda/v1/replies'
-export PANDA_REPLY_API_TOKEN='pcwr_replace-with-widget-token'
+export CHAT_WIDGET_REPLY_API_URL='https://chat.example.com/api/integrations/panda/v1/replies'
+export CHAT_WIDGET_REPLY_API_TOKEN='pcwr_replace-with-widget-token'
 ```
 
-Use `panda-widget reply --dispatch dispatch.json --text-file reply.md`, or submit the V1 JSON contract documented in the repository README with curl. HTTP 201 is a new reply; HTTP 200 with `replayed: true` is an idempotent replay.
+Use the same URL and token for both actions:
 
 ```sh
-curl --fail-with-body --retry 3 "$PANDA_REPLY_API_URL" \
-  -H "Authorization: Bearer $PANDA_REPLY_API_TOKEN" \
-  -H 'Content-Type: application/json' \
-  --data @reply.json
+panda-widget progress --dispatch dispatch.json --text 'Checking the dashboard now.'
+panda-widget reply --dispatch dispatch.json --text-file reply.md
 ```
 
-`reply.json` is the V1 payload containing the six correlation IDs received in the Gateway event. Neither OAuth credentials nor the reply token belong in that payload.
+Progress becomes durable transcript history but leaves the visitor request pending. `reply` is the implicit terminal action. HTTP 201 is a newly stored message; HTTP 200 with `replayed: true` is an exact idempotent replay. Preserve the progress ID reported by the CLI when retrying from another process.
+
+```sh
+curl --fail-with-body --retry 3 "$CHAT_WIDGET_REPLY_API_URL" \
+  -H "Authorization: Bearer $CHAT_WIDGET_REPLY_API_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data @progress-or-reply.json
+```
+
+The JSON is an exact `panda-chat-widget.progress` or `panda-chat-widget.reply` V1 payload containing the six correlation IDs received in the Gateway event. Neither OAuth credentials nor the reply token belong in that payload. Deploy migration/server/widget support to every app replica before publishing CLI `0.2.0` or allowing agents to send progress; existing CLI `0.1.1` terminal replies remain compatible.
+
+For rollback before progress is activated, revert the app build and then migrate `0014` down if desired. After progress traffic has started, first stop progress callers and let in-flight intents receive terminal replies. Prefer leaving the additive `0014` columns in place while reverting the app, so a later forward deploy preserves progress metadata. Migrating `0014` down keeps message bodies but discards their progress kind and reply correlation; take and verify a database backup before accepting that semantic downgrade.
 
 Rotate a compromised token from that widget’s dashboard. Rotation invalidates the previous token immediately without changing any other widget.
 

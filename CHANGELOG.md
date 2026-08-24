@@ -2,6 +2,17 @@
 
 All notable changes are documented here. Releases follow Semantic Versioning and use `vX.Y.Z` Git tags.
 
+## [Unreleased]
+
+### Added
+
+- Durable correlated `panda-chat-widget.progress` messages with transcript history, SSE delivery, exact replay protection, per-intent limits, and correlation-aware widget typing state.
+- `@panda-chat-widget/cli` 0.2.0 `panda-widget progress` command with stable generated IDs and structured retry output.
+
+### Changed
+
+- Gateway dispatches and one-time-token setup snippets now advertise both progress and terminal reply actions on the same authenticated callback URL.
+
 ## [0.1.0-rc.1] - 2026-08-03
 
 ### Added

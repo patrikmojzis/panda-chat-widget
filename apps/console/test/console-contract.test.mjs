@@ -207,6 +207,18 @@ test('console presentation follows the SalesPanda page hierarchy without duplica
   assert.doesNotMatch(widgetSettingsSource, />Connection placeholder</);
 });
 
+test('progress and reply CLI setup uses environment names accepted by Panda', () => {
+  assert.match(widgetSettingsSource, /CHAT_WIDGET_REPLY_API_URL/);
+  assert.match(widgetSettingsSource, /CHAT_WIDGET_REPLY_API_TOKEN/);
+  assert.doesNotMatch(widgetSettingsSource, /export PANDA_REPLY_API_/);
+  assert.match(widgetSettingsSource, /panda-widget progress --dispatch dispatch\.json/);
+  assert.match(widgetSettingsSource, /panda-widget reply --dispatch dispatch\.json/);
+  assert.match(widgetSettingsSource, /panda-chat-widget\.progress/);
+  assert.match(widgetSettingsSource, /panda-chat-widget\.reply/);
+  assert.match(widgetSettingsSource, /pg_replace-with-stable-id/);
+  assert.doesNotMatch(widgetSettingsSource, /pg_</);
+});
+
 test('Alert primitive ref types match rendered elements', async () => {
   const alertSource = await readFile(new URL('../src/components/ui/alert.tsx', import.meta.url), 'utf8');
   assert.match(alertSource, /forwardRef<HTMLHeadingElement/);

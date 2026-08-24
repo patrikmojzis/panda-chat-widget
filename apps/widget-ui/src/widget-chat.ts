@@ -17,6 +17,8 @@ export type WidgetConversationMessage = {
   conversationId: string;
   seq: number;
   sender: WidgetMessageSender;
+  kind?: 'message' | 'progress';
+  replyToMessageId?: string | null;
   clientMessageId: string | null;
   body: string;
   createdAt: string;
@@ -285,7 +287,30 @@ export function applyWidgetChatMessage(
 }
 
 export function isWidgetAgentReplyPending(messages: WidgetConversationMessage[]): boolean {
-  return messages.at(-1)?.sender === 'visitor';
+  const pendingVisitorMessageIds: string[] = [];
+
+  for (const message of [...messages].sort((first, second) => first.seq - second.seq)) {
+    if (message.sender === 'visitor') {
+      pendingVisitorMessageIds.push(message.id);
+      continue;
+    }
+
+    if ((message.kind ?? 'message') === 'progress') {
+      continue;
+    }
+
+    if (message.replyToMessageId) {
+      const pendingIndex = pendingVisitorMessageIds.indexOf(message.replyToMessageId);
+      if (pendingIndex !== -1) pendingVisitorMessageIds.splice(pendingIndex, 1);
+      continue;
+    }
+
+    // Rolling-deploy and pre-correlation history fallback: a legacy terminal
+    // assistant/system message resolves the most recent unfinished visitor item.
+    pendingVisitorMessageIds.pop();
+  }
+
+  return pendingVisitorMessageIds.length > 0;
 }
 
 export function createWidgetClientMessageId(randomBytes = defaultRandomBytes): string {
