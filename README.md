@@ -76,7 +76,7 @@ Each saved Gateway connection can add a platform-generated client identity under
 
 Rotation keeps the active identity in service while creating a pending one. Trust both public CAs at the proxy, test and activate the pending identity, then remove the old CA. Changing the Gateway origin deletes both identities and requires setup again.
 
-The platform creates a unique ECDSA P-256 CA and client certificate for every identity. The CA certificate, client chain, and PKCS#8 client key share one AES-256-GCM envelope bound to the widget and credential IDs. The private key is never shown, downloaded, or accepted as input. The same `PANDA_GATEWAY_CREDENTIALS_MASTER_KEY` protects OAuth secrets and mTLS material, so back up that key separately from PostgreSQL. Full Caddy, Nginx, Tailscale, rotation, and recovery guidance is in [`docs/deployment.md`](docs/deployment.md).
+The platform creates a unique ECDSA P-384 CA and client certificate for every identity. The CA certificate, client chain, and PKCS#8 client key share one AES-256-GCM envelope bound to the widget and credential IDs. The private key is never shown, downloaded, or accepted as input. The same `PANDA_GATEWAY_CREDENTIALS_MASTER_KEY` protects OAuth secrets and mTLS material, so back up that key separately from PostgreSQL. Full Caddy, Nginx, Tailscale, rotation, and recovery guidance is in [`docs/deployment.md`](docs/deployment.md).
 
 ## Progress/reply API and CLI
 

@@ -25,6 +25,8 @@ test('generated Panda mTLS credentials contain a dedicated CA and matching clien
   const client = new X509Certificate(generated.bundle.certificateChainPem);
   const privateKey = createPrivateKey(generated.bundle.privateKeyPem);
 
+  assert.equal(ca.publicKey.asymmetricKeyDetails?.namedCurve, 'secp384r1');
+  assert.equal(client.publicKey.asymmetricKeyDetails?.namedCurve, 'secp384r1');
   assert.equal(ca.ca, true);
   assert.equal(client.ca, false);
   assert.equal(client.checkIssued(ca), true);

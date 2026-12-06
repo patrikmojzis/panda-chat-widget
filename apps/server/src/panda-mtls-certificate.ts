@@ -21,8 +21,8 @@ import {
 
 const CERTIFICATE_VALIDITY_MS = 365 * 24 * 60 * 60 * 1_000;
 const CLOCK_SKEW_MS = 5 * 60 * 1_000;
-const ECDSA_ALGORITHM = Object.freeze({ name: 'ECDSA', namedCurve: 'P-256' });
-const ECDSA_SIGNING_ALGORITHM = Object.freeze({ name: 'ECDSA', hash: 'SHA-256' });
+const ECDSA_ALGORITHM = Object.freeze({ name: 'ECDSA', namedCurve: 'P-384' });
+const ECDSA_SIGNING_ALGORITHM = Object.freeze({ name: 'ECDSA', hash: 'SHA-384' });
 
 cryptoProvider.set(webcrypto as never);
 
