@@ -27,6 +27,32 @@ const TERMINAL_MTLS_FAILURES = new Set([
   'gateway_mtls_origin_mismatch',
   'gateway_mtls_rejected',
 ]);
+const LOGGABLE_DELIVERY_CODES = new Set([
+  ...TERMINAL_MTLS_FAILURES,
+  'connection_missing',
+  'visitor_message_correlation_invalid',
+  'credentials_decrypt_failed',
+  'db_connection_limit',
+  'gateway_mtls_not_yet_valid',
+  'gateway_dns_empty',
+  'gateway_dns_error',
+  'gateway_invalid_json',
+  'gateway_network_error',
+  'gateway_private_address',
+  'gateway_redirect_rejected',
+  'gateway_response_too_large',
+  'gateway_timeout',
+  'oauth_token_invalid_response',
+  'oauth_token_rejected',
+  'event_invalid_response',
+  'event_rejected',
+]);
+const LOGGABLE_SQLSTATES = new Set([
+  '08000', '08001', '08003', '08004', '08006', '40001', '40P01',
+  '53300', '55P03', '57014', '57P01', '57P02', '57P03',
+]);
+
+type DeliveryStage = 'load_connection' | 'load_payload' | 'acquire_token' | 'send_event' | 'mark_sent';
 
 export type PandaDeliveryWorker = {
   poke(): void;
@@ -67,7 +93,7 @@ export function startPandaDeliveryWorker(options: PandaDeliveryWorkerOptions): P
       const count = await runPandaDeliveryBatch(options, tokenCache);
       if (!stopped) schedule(count >= (options.batchSize ?? 25) || pendingPoke ? 0 : (options.pollMs ?? 1_000));
     } catch (error) {
-      options.logger?.error({ error: safeWorkerError(error) }, 'Panda delivery worker batch failed');
+      options.logger?.error({ stage: 'batch', ...safeWorkerError(error) }, 'Panda delivery worker batch failed');
       if (!stopped) schedule(options.pollMs ?? 1_000);
     } finally {
       pendingPoke = false;
@@ -115,9 +141,11 @@ async function deliverIntent(
   tokenCache: PandaGatewayTokenCache,
   intent: ClaimedPandaDeliveryIntent,
 ): Promise<void> {
+  let stage: DeliveryStage = 'load_connection';
   try {
     const connection = await readPandaWidgetConnection(options.database, intent.widgetId);
     if (!connection) throw new DeliveryFailure('connection_missing', true);
+    stage = 'load_payload';
     const [visitorMessage, clientTls, actor] = await Promise.all([
       options.database
         .selectFrom('messages')
@@ -150,9 +178,11 @@ async function deliverIntent(
       actor,
     );
 
+    stage = 'acquire_token';
     let accessToken = await tokenCache.get(connection, clientTls);
     let result;
     try {
+      stage = 'send_event';
       result = await options.gatewayClient.sendEvent(
         { gatewayBaseUrl: connection.gatewayBaseUrl, ...(clientTls ? { clientTls } : {}) },
         accessToken,
@@ -161,7 +191,9 @@ async function deliverIntent(
     } catch (error) {
       if (!(error instanceof PandaGatewayRequestError) || error.statusCode !== 401) throw error;
       tokenCache.invalidate(connection.widgetId);
+      stage = 'acquire_token';
       accessToken = await tokenCache.get(connection, clientTls);
+      stage = 'send_event';
       result = await options.gatewayClient.sendEvent(
         { gatewayBaseUrl: connection.gatewayBaseUrl, ...(clientTls ? { clientTls } : {}) },
         accessToken,
@@ -169,6 +201,7 @@ async function deliverIntent(
       );
     }
 
+    stage = 'mark_sent';
     await markPandaDeliveryIntentSent(options.database, {
       intentId: intent.id,
       claimId: intent.claimId,
@@ -176,7 +209,7 @@ async function deliverIntent(
       ...(options.now ? { now: options.now() } : {}),
     });
   } catch (error) {
-    await recordDeliveryFailure(options, intent, error);
+    await recordDeliveryFailure(options, intent, stage, error);
   }
 }
 
@@ -223,12 +256,23 @@ export function buildPandaGatewayVisitorEvent(
 async function recordDeliveryFailure(
   options: PandaDeliveryWorkerOptions,
   intent: ClaimedPandaDeliveryIntent,
+  stage: DeliveryStage,
   error: unknown,
 ): Promise<void> {
   const failure = classifyDeliveryFailure(error);
   const now = options.now?.() ?? new Date();
-  if (failure.retryable && intent.attemptCount < MAX_ATTEMPTS) {
-    const delayMs = retryDelayMs(intent.attemptCount, failure.retryAfterSeconds, options.random?.() ?? Math.random());
+  const delayMs = failure.retryable && intent.attemptCount < MAX_ATTEMPTS
+    ? retryDelayMs(intent.attemptCount, failure.retryAfterSeconds, options.random?.() ?? Math.random())
+    : null;
+  // Log the planned delay before persisting it. The database itself may be unavailable.
+  options.logger?.error({
+    intentId: intent.id,
+    attempt: intent.attemptCount,
+    stage,
+    ...safeWorkerError(error, failure),
+    retryDelayMs: delayMs,
+  }, 'Panda delivery attempt failed');
+  if (delayMs !== null) {
     await retryPandaDeliveryIntent(options.database, {
       intentId: intent.id,
       claimId: intent.claimId,
@@ -274,6 +318,9 @@ export function classifyDeliveryFailure(error: unknown): {
   }
   if (error instanceof Error && error.message === 'Unable to decrypt Panda Gateway client secret') {
     return { code: 'credentials_decrypt_failed', httpStatus: null, retryAfterSeconds: null, retryable: true };
+  }
+  if (safeSqlState(error) === '53300') {
+    return { code: 'db_connection_limit', httpStatus: null, retryAfterSeconds: null, retryable: true };
   }
   return { code: 'delivery_unexpected_error', httpStatus: null, retryAfterSeconds: null, retryable: true };
 }
@@ -357,7 +404,17 @@ class DeliveryFailure extends Error {
   }
 }
 
-function safeWorkerError(error: unknown): { name: string; code?: string } {
-  if (error instanceof PandaGatewayRequestError) return { name: error.name, code: error.code };
-  return { name: error instanceof Error ? error.name : 'UnknownError' };
+function safeSqlState(error: unknown): string | null {
+  if (error instanceof PandaGatewayRequestError) return null;
+  if (!(error instanceof Error) || !('code' in error) || typeof error.code !== 'string') return null;
+  return LOGGABLE_SQLSTATES.has(error.code) ? error.code : null;
+}
+
+function safeWorkerError(error: unknown, failure = classifyDeliveryFailure(error)) {
+  const { code, httpStatus } = failure;
+  return {
+    errorCode: LOGGABLE_DELIVERY_CODES.has(code) ? code : 'delivery_unexpected_error',
+    httpStatus: httpStatus !== null && Number.isInteger(httpStatus) && httpStatus >= 100 && httpStatus < 600 ? httpStatus : null,
+    sqlState: safeSqlState(error),
+  };
 }
