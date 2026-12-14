@@ -585,8 +585,29 @@ test('chat presentation follows the SalesPanda message and composer hierarchy', 
   assert.doesNotMatch(`${appSource}\n${viewSource}\n${stylesSource}`, /dangerouslySetInnerHTML|innerHTML|insertAdjacentHTML|cssText|url\(/);
 });
 
+test('typing expires independently of delivery, while progress can renew an outstanding message', () => {
+  const { widgetTypingRemainingMs } = loadModule(compiledChatModule);
+  const start = Date.parse('2026-12-14T11:37:31Z');
+  const at = (seconds) => new Date(start + seconds * 1000).toISOString();
+  const first = sampleMessage({ id: 'a', createdAt: at(0) });
+  const second = sampleMessage({ id: 'b', seq: 2, createdAt: at(151) });
+  const reply = sampleMessage({ sender: 'agent', seq: 3, replyToMessageId: 'b', createdAt: at(152) });
+  const progress = sampleMessage({ sender: 'agent', seq: 4, kind: 'progress', replyToMessageId: 'a', createdAt: at(155) });
+  const history = [first, second, reply];
+
+  assert.equal(widgetTypingRemainingMs([first], start + 119_000), 1000);
+  assert.equal(widgetTypingRemainingMs([first], start + 120_000), 0);
+  assert.equal(widgetTypingRemainingMs(history, start + 153_000), 0);
+  assert.equal(widgetTypingRemainingMs([...history, progress], start + 160_000), 115_000);
+  assert.equal(widgetTypingRemainingMs([...history, progress], start + 275_000), 0);
+  assert.equal(widgetTypingRemainingMs([...history, { ...progress, replyToMessageId: 'b' }], start + 160_000), 0);
+  assert.equal(widgetTypingRemainingMs([second], start), 120_000);
+  assert.equal(widgetTypingRemainingMs([{ ...first, createdAt: 'invalid' }], start), 0);
+});
+
 test('agent reply pending state drives the accessible SalesPanda typing bloom', () => {
-  const { isWidgetAgentReplyPending } = loadModule(compiledChatModule);
+  const { widgetTypingRemainingMs } = loadModule(compiledChatModule);
+  const isWidgetAgentReplyPending = (messages) => widgetTypingRemainingMs(messages, Date.parse(sampleMessage().createdAt)) > 0;
 
   assert.equal(isWidgetAgentReplyPending([]), false);
   assert.equal(isWidgetAgentReplyPending([sampleMessage({ sender: 'agent' })]), false);
@@ -618,7 +639,7 @@ test('agent reply pending state drives the accessible SalesPanda typing bloom', 
     sampleMessage({ id: 'system-1', seq: 2, sender: 'system' }),
   ]), false);
 
-  assert.match(appSource, /const isAgentReplyPending = isWidgetAgentReplyPending\(chatState\.messageState\.messages\);/);
+  assert.match(appSource, /widgetTypingRemainingMs\(messages\)/);
   assert.match(viewSource, /showTyping \? \([\s\S]*<WidgetTypingIndicator assistantName=\{assistantName\} translations=\{translations\} \/>[\s\S]*\) : null/);
   assert.match(viewSource, /data-kind=\{message\.kind \?\? 'message'\}/);
   assert.match(viewSource, /role="status" aria-label=\{`\$\{assistantName\} \$\{translations\.isTyping\}`\}/);

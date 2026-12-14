@@ -286,31 +286,32 @@ export function applyWidgetChatMessage(
   };
 }
 
-export function isWidgetAgentReplyPending(messages: WidgetConversationMessage[]): boolean {
-  const pendingVisitorMessageIds: string[] = [];
+const TYPING_IDLE_MS = 2 * 60_000;
 
-  for (const message of [...messages].sort((first, second) => first.seq - second.seq)) {
+// A missed terminal reply must not keep the conversation in a typing state
+// forever. Progress renews only the matching visitor message's deadline.
+export function widgetTypingRemainingMs(messages: WidgetConversationMessage[], nowMs = Date.now()): number {
+  const pending = new Map<string, number>();
+  for (const message of [...messages].sort((a, b) => a.seq - b.seq)) {
+    const parent = message.replyToMessageId;
     if (message.sender === 'visitor') {
-      pendingVisitorMessageIds.push(message.id);
-      continue;
+      pending.set(message.id, Date.parse(message.createdAt));
+    } else if (message.kind === 'progress') {
+      if (parent && pending.has(parent)) pending.set(parent, Date.parse(message.createdAt));
+    } else if (parent) {
+      pending.delete(parent);
+    } else {
+      // Legacy replies lack correlation and resolve the most recent unfinished message.
+      const last = [...pending.keys()].pop();
+      if (last) pending.delete(last);
     }
-
-    if ((message.kind ?? 'message') === 'progress') {
-      continue;
-    }
-
-    if (message.replyToMessageId) {
-      const pendingIndex = pendingVisitorMessageIds.indexOf(message.replyToMessageId);
-      if (pendingIndex !== -1) pendingVisitorMessageIds.splice(pendingIndex, 1);
-      continue;
-    }
-
-    // Rolling-deploy and pre-correlation history fallback: a legacy terminal
-    // assistant/system message resolves the most recent unfinished visitor item.
-    pendingVisitorMessageIds.pop();
   }
 
-  return pendingVisitorMessageIds.length > 0;
+  let remaining = 0;
+  for (const activity of pending.values()) {
+    if (Number.isFinite(activity)) remaining = Math.max(remaining, activity + TYPING_IDLE_MS - nowMs);
+  }
+  return Math.min(remaining, TYPING_IDLE_MS);
 }
 
 export function createWidgetClientMessageId(randomBytes = defaultRandomBytes): string {

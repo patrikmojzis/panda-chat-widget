@@ -11,7 +11,7 @@ import {
   createWidgetClientMessageId,
   createWidgetConversation,
   createWidgetVisitorSession,
-  isWidgetAgentReplyPending,
+  widgetTypingRemainingMs,
   listWidgetMessages,
   sendWidgetMessage,
   subscribeToWidgetMessages,
@@ -230,6 +230,20 @@ type WidgetChatProps = {
   translations: Readonly<WidgetTranslations>;
 };
 
+function useTypingIndicator(messages: WidgetConversationMessage[] | null) {
+  const [isAgentReplyPending, setAgentReplyPending] = useState(false);
+
+  useEffect(() => {
+    const remaining = messages ? widgetTypingRemainingMs(messages) : 0;
+    setAgentReplyPending(remaining > 0);
+    if (!remaining) return;
+    const timeout = window.setTimeout(() => setAgentReplyPending(false), remaining);
+    return () => window.clearTimeout(timeout);
+  }, [messages]);
+
+  return isAgentReplyPending;
+}
+
 function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeSubtitle, identityToken, embedOrigin, attention, translations }: WidgetChatProps) {
   const [chatState, setChatState] = useState<WidgetChatState>({ status: 'loading' });
   const [initializationAttempt, setInitializationAttempt] = useState(0);
@@ -270,6 +284,7 @@ function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeS
   const streamSeqRef = useRef(0);
   const readyVisitorSessionId = chatState.status === 'ready' ? chatState.visitorSessionId : null;
   const readyConversationId = chatState.status === 'ready' ? chatState.conversationId : null;
+  const isAgentReplyPending = useTypingIndicator(chatState.status === 'ready' ? chatState.messageState.messages : null);
   const renderedMessageCount = chatState.status === 'ready' ? chatState.messageState.messages.length : 0;
   const latestRenderedSeq = chatState.status === 'ready' ? chatState.messageState.latestSeq : 0;
   latestComposerScopeRef.current = chatState.status === 'ready'
@@ -697,7 +712,6 @@ function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeS
 
   const isSending = chatState.sendStatus === 'sending';
   const canSend = !isSending && draftMessage.trim().length > 0;
-  const isAgentReplyPending = isWidgetAgentReplyPending(chatState.messageState.messages);
   return (
     <div className="widget-chat" aria-label={`${assistantName} ${translations.conversationLabel}`}>
       <div className="widget-chat__message-region">
