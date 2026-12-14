@@ -17,7 +17,6 @@ import {
   subscribeToWidgetMessages,
   type WidgetChatMessagesState,
   type WidgetConversationMessage,
-  type WidgetMessageSubscription,
 } from './widget-chat';
 import {
   loadWidgetBootstrap,
@@ -204,6 +203,7 @@ function WelcomeState({ bootstrap, bootstrapBaseHref, shellAuth, translations }:
     >
       <WidgetHeader assistantName={assistant.displayName} avatarUrl={assistant.avatarUrl} />
       <WidgetChat
+        key={JSON.stringify([bootstrap.widget.publicKey, bootstrapBaseHref, shellAuth.sessionRevision])}
         publicKey={bootstrap.widget.publicKey}
         baseHref={bootstrapBaseHref}
         assistantName={assistant.displayName}
@@ -267,6 +267,8 @@ function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeS
   const followsLatestRef = useRef(true);
   const previousReadyConversationRef = useRef<{ conversationId: string; latestSeq: number } | null>(null);
   const messageCorrectionAnimationFrameRef = useRef<number | null>(null);
+  const streamSeqRef = useRef(0);
+  const readyVisitorSessionId = chatState.status === 'ready' ? chatState.visitorSessionId : null;
   const readyConversationId = chatState.status === 'ready' ? chatState.conversationId : null;
   const renderedMessageCount = chatState.status === 'ready' ? chatState.messageState.messages.length : 0;
   const latestRenderedSeq = chatState.status === 'ready' ? chatState.messageState.latestSeq : 0;
@@ -318,8 +320,10 @@ function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeS
   }, []);
 
   useEffect(() => {
+    // A verified account change remounts WidgetChat. A token refresh only
+    // reconnects the stream once the conversation is initialized.
+    if (readyConversationId !== null) return;
     let isCurrent = true;
-    let subscription: WidgetMessageSubscription | null = null;
 
     async function initializeChat() {
       try {
@@ -366,7 +370,7 @@ function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeS
           conversationResponse.conversation.id,
           messageState.messages,
         );
-
+        streamSeqRef.current = messageState.latestSeq;
         setChatState({
           status: 'ready',
           visitorSessionId: visitorSessionResponse.visitorSession.id,
@@ -375,20 +379,6 @@ function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeS
           sendStatus: 'idle',
         });
 
-        subscription = subscribeToWidgetMessages(publicKey, {
-          visitorSessionId: visitorSessionResponse.visitorSession.id,
-          conversationId: conversationResponse.conversation.id,
-          afterSeq: messageState.latestSeq,
-        }, {
-          baseHref,
-          identityToken,
-          embedOrigin,
-          onMessage: (message) => {
-            if (!isCurrent) return;
-            notificationSoundSessionRef.current?.handleMessage(message);
-            setChatState((currentState) => mergeLiveMessage(currentState, message));
-          },
-        });
         retryPendingRef.current = false;
       } catch {
         if (isCurrent) {
@@ -404,9 +394,35 @@ function WidgetChat({ publicKey, baseHref, assistantName, welcomeTitle, welcomeS
 
     return () => {
       isCurrent = false;
-      subscription?.close();
     };
-  }, [baseHref, publicKey, identityToken, embedOrigin, initializationAttempt]);
+  }, [baseHref, publicKey, identityToken, embedOrigin, initializationAttempt, readyConversationId]);
+
+  useEffect(() => {
+    if (readyVisitorSessionId === null || readyConversationId === null) return;
+    let isCurrent = true;
+    const subscription = subscribeToWidgetMessages(publicKey, {
+      visitorSessionId: readyVisitorSessionId,
+      conversationId: readyConversationId,
+      afterSeq: streamSeqRef.current,
+    }, {
+      baseHref,
+      identityToken,
+      embedOrigin,
+      onMessage: (message) => {
+        if (!isCurrent) return;
+        notificationSoundSessionRef.current?.handleMessage(message);
+        // A send acknowledgement can arrive ahead of an earlier inbound event.
+        // Resume from the last streamed message, not the last rendered one.
+        streamSeqRef.current = Math.max(streamSeqRef.current, message.seq);
+        setChatState((currentState) => mergeLiveMessage(currentState, message));
+      },
+    });
+
+    return () => {
+      isCurrent = false;
+      subscription.close();
+    };
+  }, [baseHref, publicKey, identityToken, embedOrigin, readyVisitorSessionId, readyConversationId]);
 
   useLayoutEffect(() => {
     const previousReadyConversation = previousReadyConversationRef.current;

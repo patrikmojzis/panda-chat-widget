@@ -205,6 +205,88 @@ test('widget shell installs the shared exact-origin handshake before render and 
   assert.doesNotMatch(handshakeSource, /targetOrigin:\s*['"]\*['"]/);
 });
 
+function createAuthShell() {
+  const { installWidgetShellHandshake } = loadModule(compiledHandshakeModule, {
+    require: () => sharedWidgetProtocol,
+    fetch: () => new Promise((resolve) => { finishVerification = resolve; }),
+  });
+  let finishVerification;
+  let receive;
+  const parent = { postMessage() {} };
+  const shell = installWidgetShellHandshake({
+    parent,
+    addEventListener(_type, listener) { receive = listener; },
+    removeEventListener() {},
+  }, 'demo-widget', 'https://widget.example/widget.html');
+  const dispatch = (data, origin = 'https://hub.example') => receive({ source: parent, origin, data });
+  shell.markShellReady();
+  dispatch(sharedWidgetProtocol.createPandaChatWidgetHandshake());
+  return {
+    dispatch,
+    snapshot: shell.getSnapshot,
+    signIn(token) {
+      dispatch(sharedWidgetProtocol.createPandaChatWidgetSignIn(token));
+      const resolve = finishVerification;
+      return async (body, status = 200) => {
+        resolve({ ok: status === 200, status, json: async () => body });
+        await flushAsyncWork();
+        return shell.getSnapshot();
+      };
+    },
+  };
+}
+
+test('only the same server-verified issuer and subject keep the mounted conversation on token rotation', async () => {
+  const { signIn, snapshot } = createAuthShell();
+  const actor = { kind: 'authenticated-user', issuer: 'hub', subject: '42' };
+  const first = await signIn('original')({ actor });
+  assert.equal(first.auth, 'authenticated');
+  const finishRefresh = signIn('replacement');
+  assert.equal(snapshot(), first, 'do not unmount the composer or use a token before verification');
+  const rotated = await finishRefresh({ actor: { ...actor, displayName: 'Updated name' } });
+  assert.equal(rotated.auth, 'authenticated');
+  assert.equal(rotated.identityToken, 'replacement');
+  assert.equal(rotated.sessionRevision, first.sessionRevision);
+
+  const switched = await signIn('third')({ actor: { ...actor, subject: '43' } });
+  assert.notEqual(switched.sessionRevision, rotated.sessionRevision);
+  const changedIssuer = await signIn('fourth')({ actor: { ...actor, subject: '43', issuer: 'other' } });
+  assert.notEqual(changedIssuer.sessionRevision, switched.sessionRevision);
+});
+
+test('a failed refresh clears credentials and the previous conversation, including malformed verification success', async () => {
+  const { signIn } = createAuthShell();
+  for (const [status, response, expected] of [
+    [401, { error: 'token_expired' }, 'expired'],
+    [403, { error: 'origin_not_allowed' }, 'error'],
+    [200, { actor: { kind: 'authenticated-user', issuer: 'hub' } }, 'error'],
+  ]) {
+    const active = await signIn('original')({ actor: { kind: 'authenticated-user', issuer: 'hub', subject: '42' } });
+    const rejected = await signIn('replacement')(response, status);
+    assert.equal(rejected.auth, expected);
+    assert.equal(rejected.identityToken, null);
+    assert.notEqual(rejected.sessionRevision, active.sessionRevision);
+  }
+});
+
+test('sign-out and a different parent origin prevent a late verification from restoring the old session', async () => {
+  const { signIn, snapshot, dispatch } = createAuthShell();
+  const actor = { kind: 'authenticated-user', issuer: 'hub', subject: '42' };
+  for (const clear of [
+    () => dispatch(sharedWidgetProtocol.createPandaChatWidgetSignOut()),
+    () => dispatch(sharedWidgetProtocol.createPandaChatWidgetHandshake(), 'https://other.example'),
+  ]) {
+    const active = await signIn('original')({ actor });
+    const late = signIn('replacement');
+    clear();
+    const cleared = snapshot();
+    assert.equal(cleared.auth, 'anonymous');
+    assert.equal(cleared.identityToken, null);
+    assert.notEqual(cleared.sessionRevision, active.sessionRevision);
+    assert.equal(await late({ actor }), cleared);
+  }
+});
+
 test('widget shell accepts attention state only from the handshaken parent origin', () => {
   const { installWidgetShellHandshake } = loadWidgetModule(compiledHandshakeModule);
   const messageListeners = new Set();
@@ -429,6 +511,19 @@ test('widget states keep static live text separate from optional actions', () =>
   assert.doesNotMatch(`${appSource}\n${viewSource}\n${stylesSource}`, /dangerouslySetInnerHTML|innerHTML|insertAdjacentHTML|cssText|url\(/);
 });
 
+test('a rotated credential only restarts the ready chat stream, resuming after the last received event', () => {
+  const chatKey = appSource.match(/<WidgetChat\s+key=\{([^\n]+)\}/)?.[1] ?? '';
+  assert.match(chatKey, /shellAuth\.sessionRevision/);
+  assert.doesNotMatch(chatKey, /identityToken/);
+  assert.match(appSource, /if \(readyConversationId !== null\) return;[\s\S]*?async function initializeChat/);
+  assert.match(appSource, /streamSeqRef\.current = messageState\.latestSeq/);
+  const stream = appSource.match(/const subscription = subscribeToWidgetMessages[\s\S]*?\}, \[([^\]]*)\]\);/);
+  assert.match(stream?.[0] ?? '', /afterSeq: streamSeqRef\.current/);
+  assert.match(stream?.[0] ?? '', /streamSeqRef\.current = Math\.max\(streamSeqRef\.current, message\.seq\)/);
+  assert.match(stream?.[1] ?? '', /identityToken/);
+  assert.doesNotMatch(stream?.[0] ?? '', /setDraftMessage|status: 'loading'|initializeChat/);
+});
+
 test('widget chat retry source contract keeps one guarded initialization chain', () => {
   // These are tolerant wiring guards, not proof of runtime batching, StrictMode, storage, or accessibility behavior.
   const widgetChat = appSource.match(/function WidgetChat[\s\S]*?\n}\n\nfunction mergeLiveMessage/)?.[0] ?? '';
@@ -447,9 +542,9 @@ test('widget chat retry source contract keeps one guarded initialization chain',
   );
   assert.match(
     initializeChat,
-    /await createWidgetVisitorSession[\s\S]*if \(!isCurrent\)[\s\S]*await createWidgetConversation[\s\S]*if \(!isCurrent\)[\s\S]*await listWidgetMessages[\s\S]*if \(!isCurrent\)[\s\S]*setChatState\([\s\S]*subscribeToWidgetMessages/,
+    /await createWidgetVisitorSession[\s\S]*if \(!isCurrent\)[\s\S]*await createWidgetConversation[\s\S]*if \(!isCurrent\)[\s\S]*await listWidgetMessages[\s\S]*if \(!isCurrent\)[\s\S]*setChatState\(/,
   );
-  assert.match(widgetChat, /return \(\) => \{\s*isCurrent = false;\s*subscription\?\.close\(\);/);
+  assert.match(widgetChat, /return \(\) => \{\s*isCurrent = false;\s*subscription\.close\(\);/);
 
   assert.match(retryMarkup, /title=\{translations\.startFailedTitle\}/);
   assert.match(retryMarkup, /body=\{translations\.startFailedBody\}/);

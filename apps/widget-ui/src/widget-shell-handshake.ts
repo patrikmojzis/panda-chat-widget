@@ -14,9 +14,12 @@ import type { ResolvedWidgetLocale } from '@panda-chat-widget/shared/widget-loca
 export type WidgetShellAuthSnapshot = {
   auth: 'anonymous' | 'signing-in' | 'authenticated' | 'expired' | 'error';
   identityToken: string | null;
+  sessionRevision: number;
   embedOrigin: string | null;
   attention: 'unknown' | 'attentive' | 'unseen';
 };
+
+type VerifiedIdentity = { issuer: string; subject: string };
 
 export type WidgetShellHandshake = {
   markShellReady(): void;
@@ -36,9 +39,11 @@ export function installWidgetShellHandshake(
   let closed = false;
   let pendingProtocolEvent: MessageEvent<unknown> | null = null;
   let authGeneration = 0;
+  let identity: VerifiedIdentity | null = null;
   let snapshot: WidgetShellAuthSnapshot = Object.freeze({
     auth: 'anonymous',
     identityToken: null,
+    sessionRevision: 0,
     embedOrigin: null,
     attention: 'unknown',
   });
@@ -47,6 +52,11 @@ export function installWidgetShellHandshake(
   const publish = (next: WidgetShellAuthSnapshot) => {
     snapshot = Object.freeze(next);
     for (const listener of listeners) listener();
+  };
+
+  const clearIdentity = (auth: Exclude<WidgetShellAuthSnapshot['auth'], 'authenticated'>, embedOrigin: string) => {
+    identity = null;
+    publish({ ...snapshot, auth, identityToken: null, embedOrigin, sessionRevision: snapshot.sessionRevision + 1 });
   };
 
   const post = (event: MessageEvent<unknown>, value: unknown) => {
@@ -60,14 +70,17 @@ export function installWidgetShellHandshake(
 
   const respond = (event: MessageEvent<unknown>) => {
     if (isPandaChatWidgetHandshake(event.data)) {
-      if (snapshot.embedOrigin !== event.origin) publish({ ...snapshot, embedOrigin: event.origin });
+      if (snapshot.embedOrigin !== event.origin) {
+        authGeneration += 1;
+        clearIdentity('anonymous', event.origin);
+      }
       post(event, createPandaChatWidgetShellReady());
       return;
     }
 
     if (isPandaChatWidgetSignOut(event.data)) {
       authGeneration += 1;
-      publish({ ...snapshot, auth: 'anonymous', identityToken: null, embedOrigin: event.origin });
+      clearIdentity('anonymous', event.origin);
       post(event, createPandaChatWidgetAuthResult('anonymous'));
       return;
     }
@@ -76,17 +89,26 @@ export function installWidgetShellHandshake(
       const token = event.data.token;
       const generation = authGeneration + 1;
       authGeneration = generation;
-      publish({ ...snapshot, auth: 'signing-in', identityToken: null, embedOrigin: event.origin });
+      // Keep the existing session while verifying a replacement from the same host.
+      // Only a server-verified issuer and subject can inherit its conversation.
+      if (!identity || snapshot.embedOrigin !== event.origin) clearIdentity('signing-in', event.origin);
       void verifyIdentity(publicKey, token, baseHref, event.origin).then((result) => {
         if (closed || generation !== authGeneration) return;
-        if (result === 'authenticated') {
-          publish({ ...snapshot, auth: 'authenticated', identityToken: token, embedOrigin: event.origin });
+        if (typeof result === 'object') {
+          const sameIdentity = identity?.issuer === result.issuer && identity.subject === result.subject;
+          identity = result;
+          publish({
+            ...snapshot,
+            auth: 'authenticated',
+            identityToken: token,
+            sessionRevision: sameIdentity ? snapshot.sessionRevision : snapshot.sessionRevision + 1,
+          });
           post(event, createPandaChatWidgetAuthResult('authenticated'));
         } else if (result === 'expired') {
-          publish({ ...snapshot, auth: 'expired', identityToken: null, embedOrigin: event.origin });
+          clearIdentity('expired', event.origin);
           post(event, createPandaChatWidgetAuthResult('expired', 'AUTH_EXPIRED'));
         } else {
-          publish({ ...snapshot, auth: 'error', identityToken: null, embedOrigin: event.origin });
+          clearIdentity('error', event.origin);
           post(event, createPandaChatWidgetAuthResult('error', 'AUTH_REJECTED'));
         }
       });
@@ -153,7 +175,7 @@ async function verifyIdentity(
   token: string,
   baseHref: string,
   embedOrigin: string,
-): Promise<'authenticated' | 'expired' | 'rejected'> {
+): Promise<VerifiedIdentity | 'expired' | 'rejected'> {
   if (!publicKey) return 'rejected';
   try {
     const response = await fetch(new URL(`/api/widgets/${encodeURIComponent(publicKey)}/auth/verify`, baseHref), {
@@ -165,7 +187,15 @@ async function verifyIdentity(
       },
       credentials: 'same-origin',
     });
-    if (response.ok) return 'authenticated';
+    if (response.ok) {
+      const { actor } = await response.json();
+      if (
+        actor?.kind !== 'authenticated-user'
+        || typeof actor.issuer !== 'string' || !actor.issuer.trim()
+        || typeof actor.subject !== 'string' || !actor.subject.trim()
+      ) return 'rejected';
+      return { issuer: actor.issuer, subject: actor.subject };
+    }
     if (response.status === 401) {
       const body = await response.json().catch(() => null) as { error?: unknown } | null;
       if (body?.error === 'token_expired') return 'expired';
