@@ -22,7 +22,16 @@ test('managed PostgreSQL connections verify the configured CA certificate', () =
     url: 'postgresql://user:pass@db.example.test:25060/widget?sslmode=require&application_name=widget',
     caCertificate,
   }), {
+    max: 2,
     connectionString: 'postgresql://user:pass@db.example.test:25060/widget?application_name=widget',
     ssl: { ca: caCertificate, rejectUnauthorized: true },
   });
+});
+
+test('bound the shared HTTP and delivery pool, including when there is no custom CA', () => {
+  assert.equal(createPostgresPoolConfig(loadDatabaseConfig({})).max, 2);
+  assert.equal(createPostgresPoolConfig(loadDatabaseConfig({ DATABASE_POOL_MAX: '5' })).max, 5);
+  for (const value of ['0', '-1', '1.5', 'many']) {
+    assert.throws(() => loadDatabaseConfig({ DATABASE_POOL_MAX: value }), /Invalid DATABASE_POOL_MAX/);
+  }
 });

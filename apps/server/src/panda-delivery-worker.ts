@@ -146,19 +146,12 @@ async function deliverIntent(
     const connection = await readPandaWidgetConnection(options.database, intent.widgetId);
     if (!connection) throw new DeliveryFailure('connection_missing', true);
     stage = 'load_payload';
-    const [visitorMessage, clientTls, actor] = await Promise.all([
-      options.database
-        .selectFrom('messages')
-        .select(['id', 'conversation_id', 'sender', 'client_message_id', 'body', 'created_at'])
-        .where('id', '=', intent.visitorMessageId)
-        .executeTakeFirst(),
-      readActivePandaGatewayClientTls(options.database, options.crypto, {
-        widgetId: connection.widgetId,
-        gatewayBaseUrl: connection.gatewayBaseUrl,
-        ...(options.now ? { now: options.now() } : {}),
-      }),
-      readAuthenticatedActorForVisitorSession(options.database, intent.visitorSessionId),
-    ]);
+    // Let one delivery reuse a single slot. Release it before contacting the gateway.
+    const visitorMessage = await options.database
+      .selectFrom('messages')
+      .select(['id', 'conversation_id', 'sender', 'client_message_id', 'body', 'created_at'])
+      .where('id', '=', intent.visitorMessageId)
+      .executeTakeFirst();
     if (
       !visitorMessage || visitorMessage.sender !== 'visitor' ||
       visitorMessage.conversation_id !== intent.conversationId ||
@@ -167,6 +160,12 @@ async function deliverIntent(
       throw new DeliveryFailure('visitor_message_correlation_invalid', false);
     }
 
+    const clientTls = await readActivePandaGatewayClientTls(options.database, options.crypto, {
+      widgetId: connection.widgetId,
+      gatewayBaseUrl: connection.gatewayBaseUrl,
+      ...(options.now ? { now: options.now() } : {}),
+    });
+    const actor = await readAuthenticatedActorForVisitorSession(options.database, intent.visitorSessionId);
     const event = buildPandaGatewayVisitorEvent(
       intent,
       {

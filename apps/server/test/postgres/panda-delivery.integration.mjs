@@ -509,6 +509,41 @@ test('PostgreSQL Panda delivery lifecycle', async (suite) => {
       }
     });
 
+    await suite.test('a full delivery batch shares two connections with API reads', { timeout: 15_000 }, async () => {
+      await migrateFresh(database);
+      await seedConversation(database);
+      const crypto = createPandaConnectionCrypto(Buffer.alloc(32, 7));
+      await savePandaWidgetConnection(database, crypto, {
+        widgetId: ids.widget,
+        gatewayBaseUrl: 'https://gateway.example.com',
+        eventType: 'chat.widget.message',
+        clientId: 'widget-client',
+        clientSecret: 'widget-secret',
+      });
+      for (let seq = 1; seq <= 25; seq++) await seedIntent(database, seq);
+
+      const sentKeys = new Set();
+      const count = await runPandaDeliveryBatch({
+        database, crypto,
+        publicAppOrigin: 'https://chat.example.com',
+        now: () => new Date('2026-08-03T12:00:00.000Z'),
+        gatewayClient: {
+          acquireAccessToken: async () => ({ accessToken: 'access-token', expiresIn: 300 }),
+          sendEvent: async (_credentials, _accessToken, event) => {
+            // A network request must not hold a connection needed by an incoming read.
+            await readMessagesForConversation(database, ids.conversation, { afterSeq: 24 });
+            sentKeys.add(event.idempotencyKey);
+            return { eventId: `gateway-${event.idempotencyKey}`, replayed: false };
+          },
+        },
+      });
+      assert.equal(count, 25);
+      assert.equal(sentKeys.size, count);
+      const rows = await database.selectFrom('panda_delivery_intents').select(['status', 'attempt_count']).execute();
+      assert.equal(rows.length, count);
+      assert.ok(rows.every((row) => row.status === 'sent' && row.attempt_count === 1));
+    });
+
     await suite.test('pending mTLS never affects delivery while the active identity covers OAuth and events', async () => {
       await migrateFresh(database);
       const crypto = createPandaConnectionCrypto(Buffer.alloc(32, 7));

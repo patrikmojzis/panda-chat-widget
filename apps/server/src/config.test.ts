@@ -139,6 +139,7 @@ test('loadConfig rejects invalid public write rate limits and TRUST_PROXY', () =
 
 test('loadDatabaseConfig uses the local Postgres default', () => {
   assert.deepEqual(loadDatabaseConfig(env({})), {
+    poolMax: 2,
     url: DEFAULT_DATABASE_URL,
     caCertificate: null,
   });
@@ -146,6 +147,7 @@ test('loadDatabaseConfig uses the local Postgres default', () => {
 
 test('loadDatabaseConfig parses DATABASE_URL overrides', () => {
   assert.deepEqual(loadDatabaseConfig(env({ DATABASE_URL: ' postgresql://user:pass@db.example.test:5432/widget ' })), {
+    poolMax: 2,
     url: 'postgresql://user:pass@db.example.test:5432/widget',
     caCertificate: null,
   });
@@ -153,6 +155,7 @@ test('loadDatabaseConfig parses DATABASE_URL overrides', () => {
 
 test('loadDatabaseConfig accepts postgres URL aliases', () => {
   assert.deepEqual(loadDatabaseConfig(env({ DATABASE_URL: 'postgres://user:pass@localhost:5432/widget' })), {
+    poolMax: 2,
     url: 'postgres://user:pass@localhost:5432/widget',
     caCertificate: null,
   });
@@ -162,6 +165,7 @@ test('loadDatabaseConfig accepts a managed PostgreSQL CA certificate', () => {
   const certificate = '-----BEGIN CERTIFICATE-----\nmanaged-ca\n-----END CERTIFICATE-----';
 
   assert.deepEqual(loadDatabaseConfig(env({ DATABASE_CA_CERT: `\n${certificate}\n` })), {
+    poolMax: 2,
     url: DEFAULT_DATABASE_URL,
     caCertificate: `${certificate}\n`,
   });

@@ -4,6 +4,7 @@ import { parsePandaGatewayCredentialsMasterKey } from './panda-connection-crypto
 export type DatabaseConfig = {
   url: string;
   caCertificate: string | null;
+  poolMax?: number;
 };
 
 export type AuthConfig = {
@@ -34,6 +35,7 @@ const DEFAULT_PORT = 3000;
 const DEFAULT_LOGGER = true;
 const DEFAULT_PUBLIC_WRITE_RATE_LIMIT_MAX = 60;
 const DEFAULT_PUBLIC_WRITE_RATE_LIMIT_WINDOW_MS = 60_000;
+export const DEFAULT_DATABASE_POOL_MAX = 2;
 export const DEFAULT_DATABASE_URL = 'postgresql://panda_chat_widget:panda_chat_widget@127.0.0.1:5432/panda_chat_widget';
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
@@ -70,6 +72,7 @@ export function loadDatabaseConfig(env: NodeJS.ProcessEnv = process.env): Databa
   return {
     url: parseDatabaseUrl(env.DATABASE_URL),
     caCertificate: parseDatabaseCaCertificate(env.DATABASE_CA_CERT),
+    poolMax: parsePositiveInteger(env.DATABASE_POOL_MAX, 'DATABASE_POOL_MAX', DEFAULT_DATABASE_POOL_MAX),
   };
 }
 

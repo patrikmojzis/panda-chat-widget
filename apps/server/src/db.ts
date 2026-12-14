@@ -3,7 +3,7 @@ import type { ColumnType, Generated, Transaction } from 'kysely';
 import { Pool } from 'pg';
 import type { PoolConfig } from 'pg';
 
-import type { DatabaseConfig } from './config.ts';
+import { DEFAULT_DATABASE_POOL_MAX, type DatabaseConfig } from './config.ts';
 import type { WidgetLocale } from '@panda-chat-widget/shared/widget-locale';
 
 type Timestamp = ColumnType<Date, Date | string | undefined, Date | string>;
@@ -231,6 +231,7 @@ export function createDatabase(config: DatabaseConfig): DatabaseClient {
 
 export function createPostgresPoolConfig(config: DatabaseConfig): PoolConfig {
   return {
+    max: config.poolMax ?? DEFAULT_DATABASE_POOL_MAX,
     connectionString: config.caCertificate
       ? databaseUrlWithoutSslParameters(config.url)
       : config.url,

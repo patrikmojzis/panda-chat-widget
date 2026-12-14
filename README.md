@@ -171,6 +171,7 @@ Common commands:
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `DATABASE_URL` | local PostgreSQL | Server, migrations, seed, rate limiting, messages, and delivery queue. |
+| `DATABASE_POOL_MAX` | `2` | Maximum PostgreSQL connections per server process, shared by HTTP, live updates and delivery. Budget separately for additional replicas and migration jobs. |
 | `DATABASE_CA_CERT` | unset | Optional PEM CA used to verify managed PostgreSQL TLS connections. |
 | `HOST` / `PORT` | `127.0.0.1` / `3000` | HTTP listener. |
 | `SERVER_LOGGER` | `true` | Safe structured request logging. |
